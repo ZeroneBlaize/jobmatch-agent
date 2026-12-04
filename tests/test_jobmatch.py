@@ -8,7 +8,14 @@ import pytest
 TOOLS_DIR = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS_DIR))
 
-from job_scraper import build_search_url, clean_url, extract_years_requirement, parse_job_html
+from job_scraper import (
+    RETRYABLE_STATUSES,
+    build_search_url,
+    clean_url,
+    compute_retry_delay_ms,
+    extract_years_requirement,
+    parse_job_html,
+)
 from resume_parser import MAX_DOCX_XML_BYTES, parse_resume, run_ats_checks
 from scorer_and_report import has_token, md_cell, render_outputs, safe_http_url, score_and_evaluate
 
@@ -174,4 +181,40 @@ def test_parse_job_html_extracts_jd_and_strips_scripts():
     assert "evil()" not in body_txt
     assert "QGIS & Python" in jd_txt
     assert "Footer" not in jd_txt
+
+
+def test_retry_after_and_backoff_classification():
+    assert 429 in RETRYABLE_STATUSES
+    assert 503 in RETRYABLE_STATUSES
+    assert 404 not in RETRYABLE_STATUSES
+    assert compute_retry_delay_ms({"Retry-After": "12"}, attempt=0) == 12000
+    d = compute_retry_delay_ms({}, attempt=2, base_delay_ms=1000, max_delay_ms=5000)
+    assert 2000 <= d <= 5000
+
+
+def test_title_years_exp_shorthand_flagged_as_stretch():
+    note, lo, hi = extract_years_requirement("GIS Analyst II (5-8 Years of exp with Python/ FME/ ArcGIS)")
+    assert (lo, hi) == (5, 8)
+    assert "5-8 Years" in note
+
+    profile = {
+        "resume_file": "cv.pdf",
+        "experience_years": 0.5,
+        "skills_flat": ["python", "arcgis"],
+        "detected_domains": {"GIS & Spatial": ["arcgis"]},
+    }
+    ranked = score_and_evaluate(profile, [{
+        "query": "GIS Analyst",
+        "title": "GIS Analyst II (5-8 Years of exp with Python)",
+        "company": "TestCo",
+        "location": "India",
+        "url": "https://example.com/1",
+        "jd_verified": True,
+        "exp_note": "Years Not Explicitly Stated",
+        "jd_min_years": None,
+        "jd_text": "Python GIS work",
+    }])
+    assert ranked[0]["can_apply"] == "STRETCH"
+
+
 
