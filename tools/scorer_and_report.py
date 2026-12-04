@@ -5,7 +5,15 @@ Experience Gatekeeper, Fit Scorer, 'Why You Are Good' Explainer, and Live HTML D
 
 import argparse
 import json
+import re
 from pathlib import Path
+
+
+def has_token(text: str, tok: str) -> bool:
+    t = tok.strip().lower()
+    if not t:
+        return False
+    return bool(re.search(rf"(?<![a-z0-9]){re.escape(t)}(?![a-z0-9])", text))
 
 
 def score_and_evaluate(profile: dict, jobs: list[dict]) -> list[dict]:
@@ -43,15 +51,15 @@ def score_and_evaluate(profile: dict, jobs: list[dict]) -> list[dict]:
             apply_reason = j.get("exp_note", "General description used — verify years on link")
 
         # 2. Skill Overlap ("Why You Are Good") & Honest Gaps
-        matched_skills = [s for s in cand_skills if s in combo_l]
+        matched_skills = [s for s in cand_skills if has_token(combo_l, s)]
         if not matched_skills:
             # Check query match against domain
-            matched_skills = [d for d in cand_domains if any(tok in combo_l for tok in d.split() if len(tok) > 3)]
+            matched_skills = [d for d in cand_domains if any(has_token(combo_l, tok) for tok in d.split() if len(tok) > 3)]
 
         # Check excluded / missing skills explicitly mentioned in JD
-        hit_excluded = [e for e in excluded if e in jd_l]
+        hit_excluded = [e for e in excluded if has_token(jd_l, e)]
         common_tech_watch = ["sql", "python", "aws", "azure", "docker", "kubernetes", "react", "java", "arcgis", "qgis", "pytorch", "tensorflow"]
-        missing_in_jd = [t for t in common_tech_watch if t in jd_l and t not in cand_skills]
+        missing_in_jd = [t for t in common_tech_watch if has_token(jd_l, t) and t not in cand_skills]
 
         # 3. Weighted Fit Score (0-100)
         # Skill Match (40%)
