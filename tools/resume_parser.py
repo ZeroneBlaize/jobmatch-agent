@@ -1,34 +1,42 @@
 #!/usr/bin/env python3
 """
 Universal Resume Parser, ATS Verifier, and Target Role Suggester.
-Supports .pdf (pypdf primary, pdftotext fallback) and .docx (python-docx).
+Supports .pdf (pure-Python pypdf) and .docx (python-docx primary,
+size-bounded defusedxml zipfile fallback). Redacts PII before persisting JSON.
 """
 
 import argparse
 import json
 import re
-import subprocess
-import sys
 import unicodedata
+import zipfile
 from pathlib import Path
 
+try:
+    import defusedxml.ElementTree as ET
+except ImportError:  # pragma: no cover - stdlib fallback when defusedxml is absent
+    import xml.etree.ElementTree as ET
+
+MAX_DOCX_XML_BYTES = 10 * 1024 * 1024  # 10 MB guard against zip bombs
 NON_ASCII_DASHES = "\u2010\u2011\u2012\u2013\u2014\u2015\u2212"
 _YEAR = r"(?<!\d)(?:19|20)\d{2}(?!\d)"
 NON_ASCII_DATE_RANGE = re.compile(
     rf"{_YEAR}[^\S\n]*[{NON_ASCII_DASHES}]|[{NON_ASCII_DASHES}][^\S\n]*{_YEAR}"
 )
+EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+PHONE_RE = re.compile(r"(?:\+?\d[\d\s\-]{8,14}\d)")
 
-# Multi-domain skill taxonomy -> maps canonical skill name to keywords
+# Multi-domain skill taxonomy -> maps canonical domain names to matching tool keywords
 SKILL_TAXONOMY = {
     "Python": ["python", "numpy", "pandas", "scipy", "xarray", "matplotlib", "pyqgis"],
     "GIS & Spatial": ["gis", "arcgis", "arcmap", "qgis", "postgis", "gdal", "rasterio", "geopandas", "spatial analysis"],
-    "Remote Sensing & EO": ["remote sensing", "google earth engine", "gee", "envi", "hyperspectral", "multispectral", "lidar", "sar", "imerg", "drone mapping", "photogrammetry"],
-    "Climate & Atmospheric Science": ["climate", "atmospheric", "meteorology", "monsoon", "mjo", "bsiso", "era5", "netcdf", "grib", "wrf", "cmip6"],
+    "Remote Sensing & EO": ["remote sensing", "google earth engine", "gee", "envi", "hyperspectral", "multispectral", "lidar", "sar", "insar", "sentinel", "landsat", "drone mapping", "photogrammetry"],
+    "Climate & Atmospheric Science": ["climate", "atmospheric", "meteorology", "era5", "netcdf", "grib", "wrf", "cmip6", "precipitation"],
     "Hydrology & Flood Hydraulics": ["hydrology", "hydraulic", "flood", "hec-ras", "tuflow", "infoworks", "stormwater", "catchment", "drainage", "watershed"],
-    "Geology & Earth Exploration": ["geology", "stratigraphy", "mineral", "exploration", "bauxite", "borehole", "coring", "basin analysis", "geotechnical"],
+    "Geology & Earth Exploration": ["geology", "stratigraphy", "mineral", "exploration", "borehole", "core logging", "basin analysis", "geotechnical", "structural geology"],
     "Civil & Structural Engineering": ["civil engineering", "autocad", "revit", "boq", "structural", "bearing capacity", "site supervision"],
     "Machine Learning & AI": ["machine learning", "deep learning", "pytorch", "tensorflow", "scikit-learn", "neural network", "llm", "nlp"],
-    "Data & SQL Analytics": ["sql", "postgresql", "excel", "power bi", "tableau", "r ", "stata", "statistics", "forecasting"],
+    "Data & SQL Analytics": ["sql", "postgresql", "excel", "power bi", "tableau", "r", "stata", "statistics", "forecasting"],
     "Software & Web Engineering": ["javascript", "typescript", "react", "node", "java", "c++", "fortran", "docker", "aws", "azure", "git", "html", "css"],
 }
 
@@ -46,55 +54,64 @@ DOMAIN_SUGGESTIONS = [
 ]
 
 
-def extract_resume_text(path: Path):
-    """Extract text layer from PDF or DOCX cleanly."""
-    suffix = path.suffix.lower()
+def _redact_pii(text: str) -> str:
+    """Mask emails and phone numbers before surfacing any ATS diagnostic snippet."""
+    masked = EMAIL_RE.sub("[email]", text)
+    return PHONE_RE.sub("[phone]", masked)
+
+
+def _extract_docx_text(resolved: Path) -> tuple[str, int, str]:
+    with zipfile.ZipFile(resolved) as zf:
+        info = zf.getinfo("word/document.xml")
+        if info.file_size > MAX_DOCX_XML_BYTES:
+            raise ValueError(f"DOCX XML payload exceeds {MAX_DOCX_XML_BYTES} bytes limit.")
+        xml_bytes = zf.read(info)
+
+    try:
+        import docx
+        doc = docx.Document(str(resolved))
+        parts = [p.text for p in doc.paragraphs if p.text.strip()]
+        for tbl in doc.tables:
+            for row in tbl.rows:
+                parts.append(" | ".join(c.text.strip() for c in row.cells))
+        return "\n".join(parts), 1, "python-docx"
+    except (ImportError, KeyError, ValueError):
+        root = ET.fromstring(xml_bytes)
+        ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+        paras = []
+        for p_el in root.findall(".//w:p", ns):
+            texts = [t.text for t in p_el.findall(".//w:t", ns) if t.text]
+            if texts:
+                paras.append("".join(texts))
+        return "\n".join(paras), 1, "defused-zipxml"
+
+
+def extract_resume_text(path: Path) -> tuple[str, int, str]:
+    """Extract text layer from PDF or DOCX cleanly and safely."""
+    resolved = path.resolve(strict=True)
+    if not resolved.is_file():
+        raise ValueError(f"Resume path is not a regular file: {resolved.name}")
+
+    suffix = resolved.suffix.lower()
     if suffix == ".docx":
-        try:
-            import docx
-            doc = docx.Document(str(path))
-            parts = [p.text for p in doc.paragraphs if p.text.strip()]
-            for tbl in doc.tables:
-                for row in tbl.rows:
-                    parts.append(" | ".join(c.text.strip() for c in row.cells))
-            return "\n".join(parts), 1, "python-docx"
-        except ImportError:
-            import zipfile
-            import xml.etree.ElementTree as ET
-            with zipfile.ZipFile(path) as zf:
-                xml_bytes = zf.read("word/document.xml")
-            root = ET.fromstring(xml_bytes)
-            ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
-            paras = []
-            for p_el in root.findall(".//w:p", ns):
-                texts = [t.text for t in p_el.findall(".//w:t", ns) if t.text]
-                if texts:
-                    paras.append("".join(texts))
-            return "\n".join(paras), 1, "stdlib-zipxml"
+        return _extract_docx_text(resolved)
 
     if suffix == ".pdf":
-        try:
-            from pypdf import PdfReader
-            reader = PdfReader(str(path))
-            txt = "\n".join((p.extract_text() or "") for p in reader.pages)
-            if txt.strip():
-                return txt, len(reader.pages), "pypdf"
-        except Exception:
-            pass
-        txt = subprocess.run(
-            ["pdftotext", "-layout", "-enc", "UTF-8", str(path), "-"],
-            check=True, capture_output=True, text=True, encoding="utf-8", errors="replace"
-        ).stdout
-        return txt, -1, "pdftotext"
+        from pypdf import PdfReader
+        reader = PdfReader(str(resolved))
+        txt = "\n".join((p.extract_text() or "") for p in reader.pages)
+        if not txt.strip():
+            raise ValueError(f"Could not extract text layer from PDF '{resolved.name}' (image-only PDF?).")
+        return txt, len(reader.pages), "pypdf"
 
     raise ValueError(f"Unsupported resume format '{suffix}'. Use .pdf or .docx.")
 
 
-def run_ats_checks(raw_text: str, pages: int):
-    """Inspect text layer for common ATS defects."""
+def run_ats_checks(raw_text: str, pages: int) -> dict:
+    """Inspect text layer for common ATS defects without persisting raw PII."""
     warnings = []
-    emails = re.findall(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", raw_text)
-    phones = re.findall(r"(?:\+?\d[\d\s\-]{8,14}\d)", raw_text)
+    emails = EMAIL_RE.findall(raw_text)
+    phones = PHONE_RE.findall(raw_text)
     if not emails:
         warnings.append("No literal email extracted from text layer (check icon-only headers).")
     if not phones:
@@ -104,16 +121,22 @@ def run_ats_checks(raw_text: str, pages: int):
         ls = raw_text.rfind("\n", 0, match.start()) + 1
         le = raw_text.find("\n", match.end())
         line = " ".join(raw_text[ls:(le if le != -1 else len(raw_text))].split())
-        warnings.append(f"Non-ASCII date dash U+{ord(dash):04X} in '{line[:70]}' (replace with '-').")
-    pua = sorted({ch for ch in raw_text if unicodedata.category(ch) == "Co"})
-    if pua:
+        warnings.append(f"Non-ASCII date dash U+{ord(dash):04X} in '{_redact_pii(line[:70])}' (replace with '-').")
+    if any(unicodedata.category(ch) == "Co" for ch in raw_text):
         warnings.append("Contains Private-Use glyph bullets (harmless visually, can look messy in plain ATS text).")
     if pages > 2:
         warnings.append(f"Resume is {pages} pages; most entry/mid roles prefer 1-2 pages.")
-    return {"emails": emails[:2], "phones": phones[:2], "pages": pages, "warnings": warnings}
+    return {
+        "has_email": bool(emails),
+        "email_count": len(emails),
+        "has_phone": bool(phones),
+        "phone_count": len(phones),
+        "pages": pages,
+        "warnings": warnings,
+    }
 
 
-def detect_experience_years(raw_text: str, explicit_years: float | None = None):
+def detect_experience_years(raw_text: str, explicit_years: float | None = None) -> tuple[float, str]:
     """Estimate post-degree paid years vs fresher/student status."""
     if explicit_years is not None:
         return explicit_years, "explicit_override"
@@ -121,13 +144,13 @@ def detect_experience_years(raw_text: str, explicit_years: float | None = None):
     m = re.search(r"(\d+)\+?\s+years?\s+of\s+(?:professional\s+|industry\s+|work\s+)?experience", tl)
     if m:
         return float(m.group(1)), "stated_in_summary"
-    # Fresh graduate / currently enrolled indicators
-    if any(k in tl for k in ["present", "2025-present", "2025 - present", "2026-present", "2026 - present", "m.sc", "m.tech", "candidate", "intern"]):
+    if any(k in tl for k in ["present", "m.sc", "m.tech", "candidate", "intern"]):
         return 0.5, "student_or_intern_inferred"
     return 1.0, "default_early_career"
 
 
-def parse_resume(path: Path, explicit_years: float | None = None, excluded_skills: list[str] | None = None):
+def parse_resume(path: Path, explicit_years: float | None = None, excluded_skills: list[str] | None = None) -> dict:
+    """Parse resume text into an anonymized skill & eligibility profile."""
     raw_text, pages, extractor = extract_resume_text(path)
     tl = raw_text.lower()
     ats = run_ats_checks(raw_text, pages)
@@ -148,7 +171,6 @@ def parse_resume(path: Path, explicit_years: float | None = None, excluded_skill
 
     exp_years, exp_source = detect_experience_years(raw_text, explicit_years)
 
-    # Rank domains by number of matched tools to suggest target job titles
     sorted_domains = sorted(detected_domains.items(), key=lambda kv: -len(kv[1]))
     suggested_queries = []
     seen_q = set()
@@ -159,22 +181,20 @@ def parse_resume(path: Path, explicit_years: float | None = None, excluded_skill
                 seen_q.add(q)
                 suggested_queries.append(q)
 
-    # Extract concise degree hints
-    degrees = re.findall(r"(?:M\.Tech|M\.Sc|B\.Tech|B\.Sc|M\.S\.|B\.E\.|MBA|Ph\.?D)[^\n]{0,65}", raw_text)
+    degrees = re.findall(r"(?:M\.Tech|M\.Sc|B\.Tech|B\.Sc|M\.S\.|B\.E\.|MBA|Ph\.?D)\b", raw_text)
 
     return {
-        "resume_file": str(path),
+        "resume_file": path.name,
         "extractor": extractor,
         "experience_years": exp_years,
         "experience_source": exp_source,
         "is_fresher_or_junior": exp_years <= 1.5,
-        "degrees": [d.strip() for d in degrees[:4]],
+        "degrees": sorted(set(degrees))[:4],
         "detected_domains": detected_domains,
         "skills_flat": sorted(set(matched_tokens)),
         "excluded_skills": sorted(excluded_set),
         "suggested_queries": suggested_queries[:6],
         "ats_check": ats,
-        "raw_excerpt": raw_text[:2500],
     }
 
 

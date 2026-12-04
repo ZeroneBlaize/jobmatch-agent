@@ -4,9 +4,11 @@ Experience Gatekeeper, Fit Scorer, 'Why You Are Good' Explainer, and Live HTML D
 """
 
 import argparse
+import html
 import json
 import re
 from pathlib import Path
+from urllib.parse import urlparse
 
 
 def has_token(text: str, tok: str) -> bool:
@@ -14,6 +16,20 @@ def has_token(text: str, tok: str) -> bool:
     if not t:
         return False
     return bool(re.search(rf"(?<![a-z0-9]){re.escape(t)}(?![a-z0-9])", text))
+
+
+def safe_http_url(url: str) -> str:
+    """Allow only http(s) URLs to prevent javascript:/data: link injection."""
+    p = urlparse((url or "").strip())
+    if p.scheme.lower() in ("http", "https") and p.netloc:
+        return url.strip()
+    return "#"
+
+
+def md_cell(val: object) -> str:
+    """Escape pipe and control characters for safe Markdown table cells."""
+    text = " ".join(str(val or "").split())
+    return text.replace("|", "\\|").replace("[", "\\[").replace("]", "\\]")
 
 
 def score_and_evaluate(profile: dict, jobs: list[dict]) -> list[dict]:
@@ -53,21 +69,17 @@ def score_and_evaluate(profile: dict, jobs: list[dict]) -> list[dict]:
         # 2. Skill Overlap ("Why You Are Good") & Honest Gaps
         matched_skills = [s for s in cand_skills if has_token(combo_l, s)]
         if not matched_skills:
-            # Check query match against domain
             matched_skills = [d for d in cand_domains if any(has_token(combo_l, tok) for tok in d.split() if len(tok) > 3)]
 
-        # Check excluded / missing skills explicitly mentioned in JD
         hit_excluded = [e for e in excluded if has_token(jd_l, e)]
         common_tech_watch = ["sql", "python", "aws", "azure", "docker", "kubernetes", "react", "java", "arcgis", "qgis", "pytorch", "tensorflow"]
         missing_in_jd = [t for t in common_tech_watch if has_token(jd_l, t) and t not in cand_skills]
 
         # 3. Weighted Fit Score (0-100)
-        # Skill Match (40%)
         skill_score = min(98, 52 + len(matched_skills) * 10)
         if hit_excluded:
             skill_score = max(25, skill_score - 30)
 
-        # Experience Match (30%)
         if can_apply == "STRETCH":
             exp_score = 32
         elif can_apply == "ELIGIBLE":
@@ -75,11 +87,8 @@ def score_and_evaluate(profile: dict, jobs: list[dict]) -> list[dict]:
         else:
             exp_score = 70
 
-        # Query / Domain Alignment (20%)
         query_words = [w for w in j.get("query", "").lower().split() if len(w) > 2]
         domain_score = 90 if any(w in title_l for w in query_words) else 72
-
-        # Location / Freshness (10%)
         loc_score = 85
 
         overall = round(0.40 * skill_score + 0.30 * exp_score + 0.20 * domain_score + 0.10 * loc_score)
@@ -108,6 +117,7 @@ def score_and_evaluate(profile: dict, jobs: list[dict]) -> list[dict]:
 
         evaluated.append({
             **j,
+            "url": safe_http_url(j.get("url", "")),
             "score": overall,
             "can_apply": can_apply,
             "apply_reason": apply_reason,
@@ -116,7 +126,6 @@ def score_and_evaluate(profile: dict, jobs: list[dict]) -> list[dict]:
             "gaps": gaps,
         })
 
-    # Rank ELIGIBLE first, then VERIFY_JD, then STRETCH, sorted by score desc
     order = {"ELIGIBLE": 0, "VERIFY_JD": 1, "STRETCH": 2}
     evaluated.sort(key=lambda x: (order.get(x["can_apply"], 3), -x["score"]))
     return evaluated
@@ -124,32 +133,53 @@ def score_and_evaluate(profile: dict, jobs: list[dict]) -> list[dict]:
 
 def render_outputs(profile: dict, ranked: list[dict], out_dir: Path):
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "ranked_jobs.json").write_text(json.dumps(ranked, indent=2, ensure_ascii=False), encoding="utf-8")
+    sanitized_ranked = [{**r, "url": safe_http_url(r.get("url", ""))} for r in ranked]
+    (out_dir / "ranked_jobs.json").write_text(json.dumps(sanitized_ranked, indent=2, ensure_ascii=False), encoding="utf-8")
 
-    # Markdown report
-    eligible_cnt = sum(1 for r in ranked if r["can_apply"] == "ELIGIBLE")
-    verify_cnt = sum(1 for r in ranked if r["can_apply"] == "VERIFY_JD")
-    stretch_cnt = sum(1 for r in ranked if r["can_apply"] == "STRETCH")
+    eligible_cnt = sum(1 for r in sanitized_ranked if r["can_apply"] == "ELIGIBLE")
+    verify_cnt = sum(1 for r in sanitized_ranked if r["can_apply"] == "VERIFY_JD")
+    stretch_cnt = sum(1 for r in sanitized_ranked if r["can_apply"] == "STRETCH")
+
+    resume_name = Path(profile["resume_file"]).name
+    domains_str = ", ".join(profile.get("detected_domains", {}).keys())
 
     md_lines = [
         "# JobMatch Engine — Ranked & Verified Results",
         "",
-        f"- **Resume:** `{Path(profile['resume_file']).name}` ({profile['experience_years']} yrs inferred)",
-        f"- **Detected Domains:** {', '.join(profile.get('detected_domains', {}).keys())}",
-        f"- **Results:** {len(ranked)} live roles (`{eligible_cnt}` Eligible | `{verify_cnt}` Verify JD / General Fallback | `{stretch_cnt}` Senior Stretch)",
+        f"- **Resume:** `{md_cell(resume_name)}` ({profile['experience_years']} yrs inferred)",
+        f"- **Detected Domains:** {md_cell(domains_str)}",
+        f"- **Results:** {len(sanitized_ranked)} live roles (`{eligible_cnt}` Eligible | `{verify_cnt}` Verify JD / General Fallback | `{stretch_cnt}` Senior Stretch)",
         "",
         "| Score | Can Apply? | Role | Company | Location | Why You Are Good | Link |",
         "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
     ]
-    for r in ranked:
+    for r in sanitized_ranked:
         why_str = "; ".join(r["why_good"][:2])
-        md_lines.append(f"| **{r['score']}** | `{r['can_apply']}` | {r['title']} | {r['company']} | {r['location']} | {why_str} | [Apply]({r['url']}) |")
+        link_url = r["url"]
+        link_md = f"[Apply]({link_url})" if link_url != "#" else "Unavailable"
+        md_lines.append(
+            f"| **{r['score']}** | `{md_cell(r['can_apply'])}` | {md_cell(r['title'])} | "
+            f"{md_cell(r['company'])} | {md_cell(r['location'])} | {md_cell(why_str)} | {link_md} |"
+        )
     (out_dir / "ranked_jobs.md").write_text("\n".join(md_lines), encoding="utf-8")
 
-    # Live HTML Dashboard
-    jobs_json = json.dumps(ranked, ensure_ascii=False).replace("</", "<\\/")
+    # Escape JSON safely for inline <script> context (no </script>, <!--, or U+2028/U+2029)
+    jobs_json = (
+        json.dumps(sanitized_ranked, ensure_ascii=True)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+    )
     ats_warns = profile.get("ats_check", {}).get("warnings", [])
-    ats_html = "<div class='warn-box'><b>Resume ATS Notes:</b><ul>" + "".join(f"<li>{w}</li>" for w in ats_warns) + "</ul></div>" if ats_warns else ""
+    ats_html = (
+        "<div class='warn-box'><b>Resume ATS Notes:</b><ul>"
+        + "".join(f"<li>{html.escape(str(w), quote=True)}</li>" for w in ats_warns)
+        + "</ul></div>"
+        if ats_warns else ""
+    )
+    esc_resume = html.escape(resume_name, quote=True)
+    esc_exp = html.escape(str(profile.get("experience_years", "")), quote=True)
+    esc_skills = html.escape(", ".join(profile.get("skills_flat", [])[:10]), quote=True)
 
     html_doc = f"""<!DOCTYPE html>
 <html lang="en">
@@ -196,7 +226,7 @@ def render_outputs(profile: dict, ranked: list[dict], out_dir: Path):
   <header>
     <div>
       <h1 style="margin:0;font-size:1.5rem;">JobMatch Engine — Personalized Job &amp; Eligibility Dashboard</h1>
-      <div style="color:var(--muted);font-size:0.9rem;">Resume: <b>{Path(profile['resume_file']).name}</b> | Experience: <b>{profile['experience_years']} yrs</b> | Skills: {', '.join(profile.get('skills_flat', [])[:10])}</div>
+      <div style="color:var(--muted);font-size:0.9rem;">Resume: <b>{esc_resume}</b> | Experience: <b>{esc_exp} yrs</b> | Skills: {esc_skills}</div>
     </div>
     <button onclick="document.body.classList.toggle('dark')">Toggle Dark / Light</button>
   </header>
@@ -204,7 +234,7 @@ def render_outputs(profile: dict, ranked: list[dict], out_dir: Path):
   {ats_html}
 
   <div class="kpis">
-    <div class="kpi"><div class="v">{len(ranked)}</div><div class="l">Live Jobs Checked</div></div>
+    <div class="kpi"><div class="v">{len(sanitized_ranked)}</div><div class="l">Live Jobs Checked</div></div>
     <div class="kpi"><div class="v">{eligible_cnt}</div><div class="l">Can Apply (JD Verified Eligible)</div></div>
     <div class="kpi"><div class="v">{verify_cnt}</div><div class="l">General Fallback (Verify JD)</div></div>
     <div class="kpi"><div class="v">{stretch_cnt}</div><div class="l">Experience Stretch (Flagged)</div></div>
@@ -228,6 +258,12 @@ def render_outputs(profile: dict, ranked: list[dict], out_dir: Path):
 <script>
 const JOBS = {jobs_json};
 function esc(s) {{ return String(s ?? '').replace(/[&<>"']/g, m => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[m])); }}
+function safeUrl(u) {{
+  try {{
+    const p = new URL(String(u ?? ''));
+    return (p.protocol === 'http:' || p.protocol === 'https:') ? p.href : '#';
+  }} catch {{ return '#'; }}
+}}
 function render() {{
   const q = document.getElementById('q').value.toLowerCase();
   const g = document.getElementById('gate').value;
@@ -240,13 +276,14 @@ function render() {{
   document.getElementById('tb').innerHTML = rows.map(j => {{
     const badge = j.can_apply === 'ELIGIBLE' ? 'b-good' : (j.can_apply === 'VERIFY_JD' ? 'b-warn' : 'b-bad');
     const jdTag = j.jd_verified ? '<span class="b b-good">JD Verified</span>' : '<span class="b b-warn">General Fallback</span>';
+    const href = safeUrl(j.url);
     return `<tr>
-      <td><b>${{j.score}}</b></td>
+      <td><b>${{Number(j.score) || 0}}</b></td>
       <td><span class="b ${{badge}}">${{esc(j.can_apply)}}</span><br><small style="color:var(--muted)">${{esc(j.apply_reason)}}</small></td>
       <td><b>${{esc(j.title)}}</b><br>${{esc(j.company)}}<br><small style="color:var(--muted)">${{esc(j.location)}} · ${{esc(j.posted)}}</small></td>
       <td>${{jdTag}}</td>
       <td><small><b>Why Good:</b> ${{esc((j.why_good||[]).join(' | '))}}<br><b>Gaps:</b> ${{esc((j.gaps||[]).join(' | '))}}</small></td>
-      <td><a href="${{esc(j.url)}}" target="_blank" rel="noopener">Open</a></td>
+      <td><a href="${{esc(href)}}" target="_blank" rel="noopener noreferrer">Open</a></td>
     </tr>`;
   }}).join('');
 }}

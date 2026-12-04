@@ -6,6 +6,7 @@ Usage:
 """
 
 import argparse
+import asyncio
 import json
 import sys
 from pathlib import Path
@@ -16,7 +17,6 @@ sys.path.insert(0, str(TOOLS_DIR))
 from resume_parser import parse_resume
 from job_scraper import scrape_and_verify
 from scorer_and_report import score_and_evaluate, render_outputs
-import asyncio
 
 
 def main():
@@ -27,6 +27,7 @@ def main():
     ap.add_argument("--exp-years", type=float, default=None, help="Override inferred experience years")
     ap.add_argument("--exclude", default="", help="Comma-separated skills to treat as absent/excluded")
     ap.add_argument("--max-per-query", type=int, default=8, help="Max postings scraped per query")
+    ap.add_argument("--insecure", action="store_true", help="Disable TLS cert check (corporate proxies only)")
     ap.add_argument("--out-dir", type=Path, default=Path("output"), help="Output directory")
     args = ap.parse_args()
 
@@ -40,7 +41,9 @@ def main():
     queries = [q.strip() for q in args.queries.split(",") if q.strip()] if args.queries else profile["suggested_queries"]
     print(f"[✓] Profile loaded ({profile['experience_years']} yrs) -> Target Queries: {queries}")
 
-    jobs = asyncio.run(scrape_and_verify(profile, queries, args.location, args.max_per_query))
+    jobs = asyncio.run(
+        scrape_and_verify(profile, queries, args.location, args.max_per_query, insecure=args.insecure)
+    )
     (out_dir / "scraped_jobs.json").write_text(json.dumps(jobs, indent=2, ensure_ascii=False), encoding="utf-8")
 
     ranked = score_and_evaluate(profile, jobs)

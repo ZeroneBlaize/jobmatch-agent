@@ -2,6 +2,7 @@
 """
 Playwright Live Job Scraper & Real JD Verifier.
 - Searches recent postings matching the candidate profile (adding entry-level filter f_E=1,2 for freshers).
+- Verifies HTTPS certificates by default (no silent TLS bypass).
 - Visits each posting URL to inspect the actual Job Description text (never guessing from title).
 - Drops removed (HTTP 404/410) and closed ('No longer accepting applications') posts.
 - If a detail fetch is rate-limited (429/403), gracefully marks jd_verified=False and stores
@@ -12,27 +13,98 @@ import argparse
 import asyncio
 import json
 import re
+from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import urlparse, urlunparse
-from bs4 import BeautifulSoup
-from playwright.async_api import async_playwright
+from urllib.parse import urlencode, urlparse, urlunparse
+
+
+class _JobPageParser(HTMLParser):
+    """Zero-dependency HTML parser to extract page body text and JD markup cleanly."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._skip_depth = 0
+        self._jd_depth = 0
+        self.body_chunks: list[str] = []
+        self.jd_chunks: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t in ("script", "style", "noscript"):
+            self._skip_depth += 1
+            return
+        if self._jd_depth > 0:
+            self._jd_depth += 1
+        else:
+            attr_dict = dict(attrs)
+            classes = (attr_dict.get("class") or "").split()
+            if "show-more-less-html__markup" in classes:
+                self._jd_depth = 1
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in ("script", "style", "noscript") and self._skip_depth > 0:
+            self._skip_depth -= 1
+            return
+        if self._jd_depth > 0:
+            self._jd_depth -= 1
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth > 0:
+            return
+        cleaned = " ".join(data.split())
+        if not cleaned:
+            return
+        self.body_chunks.append(cleaned)
+        if self._jd_depth > 0:
+            self.jd_chunks.append(cleaned)
+
+
+def parse_job_html(raw_html: str) -> tuple[str, str]:
+    """Extract normalized body text and dedicated JD container text via stdlib HTMLParser."""
+    parser = _JobPageParser()
+    parser.feed(raw_html)
+    parser.close()
+    return " ".join(parser.body_chunks), " ".join(parser.jd_chunks)
 
 
 def clean_url(url: str) -> str:
+    """Validate http(s) scheme and strip query/tracking parameters safely."""
     if not url:
         return ""
-    p = urlparse(url)
-    return urlunparse((p.scheme, p.netloc, p.path, "", "", ""))
+    p = urlparse(url.strip())
+    if p.scheme.lower() not in ("http", "https") or not p.netloc:
+        return ""
+    return urlunparse((p.scheme.lower(), p.netloc, p.path, "", "", ""))
 
 
-def extract_years_requirement(jd_text: str):
+def build_search_url(query: str, location: str, is_entry: bool) -> str:
+    """Construct properly percent-encoded public job search URL."""
+    params = {
+        "keywords": query,
+        "location": location,
+        "f_TPR": "r2592000",
+    }
+    if is_entry:
+        params["f_E"] = "1,2"
+    return f"https://www.linkedin.com/jobs/search?{urlencode(params)}"
+
+
+def extract_years_requirement(jd_text: str) -> tuple[str, int | None, int | None]:
     """Inspect actual JD text for stated years of experience requirements."""
     tl = jd_text.lower()
-    if any(k in tl for k in ["0-1 year", "0 - 1 year", "0 to 1 year", "0-2 year", "0 - 2 year", "fresher", "freshers", "immediate joiners", "no prior experience"]):
+    if any(k in tl for k in [
+        "0-1 year", "0 - 1 year", "0 to 1 year",
+        "0-2 year", "0 - 2 year",
+        "fresher", "freshers", "immediate joiners", "no prior experience",
+    ]):
         return "0-1 Yr / Fresher Confirmed", 0, 1
 
-    # Check numeric ranges like "3-5 years", "5+ years", "3 to 4 years", "minimum 3 years"
-    matches = re.findall(r"(?:minimum\s+|at\s+least\s+)?(\d{1,2})\s*(?:-|to|\+)?\s*(\d{1,2})?\s*\+?\s*years?\s+(?:of\s+)?(?:relevant\s+|hands-on\s+|work\s+|industry\s+|professional\s+)?experience", tl)
+    matches = re.findall(
+        r"(?:minimum\s+|at\s+least\s+)?(\d{1,2})\s*(?:-|to|\+)?\s*(\d{1,2})?\s*\+?\s*years?\s+"
+        r"(?:of\s+)?(?:relevant\s+|hands-on\s+|work\s+|industry\s+|professional\s+)?experience",
+        tl,
+    )
     if not matches:
         matches = re.findall(r"ideal candidate has\s+(\d{1,2})\s*(?:to|-)\s*(\d{1,2})?\s*years?", tl)
     if matches:
@@ -45,7 +117,15 @@ def extract_years_requirement(jd_text: str):
     return "Years Not Explicitly Stated", None, None
 
 
-async def scrape_and_verify(profile: dict, queries: list[str], location: str, max_per_query: int):
+async def scrape_and_verify(
+    profile: dict,
+    queries: list[str],
+    location: str,
+    max_per_query: int,
+    insecure: bool = False,
+) -> list[dict]:
+    from playwright.async_api import async_playwright
+
     is_entry = profile.get("is_fresher_or_junior", True)
     candidates = []
     seen = set()
@@ -53,18 +133,13 @@ async def scrape_and_verify(profile: dict, queries: list[str], location: str, ma
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=True, args=["--disable-http2"])
         context = await browser.new_context(
-            ignore_https_errors=True,
-            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+            ignore_https_errors=insecure,
+            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
         )
         page = await context.new_page()
 
         for q in queries:
-            q_enc = q.replace(" ", "%20")
-            loc_enc = location.replace(" ", "%20")
-            # Recent (30d) + Entry-Level filter when fresher/0-1 yr
-            url = f"https://www.linkedin.com/jobs/search?keywords={q_enc}&location={loc_enc}&f_TPR=r2592000"
-            if is_entry:
-                url += "&f_E=1%2C2"
+            url = build_search_url(q, location, is_entry)
             try:
                 await page.goto(url, timeout=25000, wait_until="domcontentloaded")
                 await page.wait_for_timeout(1800)
@@ -109,7 +184,6 @@ async def scrape_and_verify(profile: dict, queries: list[str], location: str, ma
             except Exception as e:
                 print(f"[Scrape ERR] '{q}': {e}")
 
-        # Verify actual JD pages sequentially with polite delay to reduce 429s
         verified_results = []
         print(f"\n[*] Verifying actual Job Descriptions for {len(candidates)} candidates...")
         for job in candidates:
@@ -123,8 +197,7 @@ async def scrape_and_verify(profile: dict, queries: list[str], location: str, ma
                 resp = await page.goto(job["url"], wait_until="domcontentloaded", timeout=15000)
                 code = resp.status if resp else 0
                 await page.wait_for_timeout(1300)
-                soup = BeautifulSoup(await page.content(), "html.parser")
-                body_txt = soup.get_text(" ", strip=True)
+                body_txt, jd_markup_txt = parse_job_html(await page.content())
                 body_l = body_txt.lower()
 
                 if code in (404, 410) or "was not found" in body_l or "page not found" in body_l:
@@ -132,9 +205,8 @@ async def scrape_and_verify(profile: dict, queries: list[str], location: str, ma
                 elif "no longer accepting applications" in body_l or "this job is no longer available" in body_l:
                     removed = True
                 else:
-                    desc_el = soup.select_one(".show-more-less-html__markup")
-                    if desc_el:
-                        jd_text = desc_el.get_text(" ", strip=True)
+                    if jd_markup_txt:
+                        jd_text = jd_markup_txt
                         jd_verified = True
                         req_note, min_yr, max_yr = extract_years_requirement(jd_text)
                     elif code == 200 and len(body_txt) > 500:
@@ -178,6 +250,7 @@ def main():
     ap.add_argument("--queries", default="", help="Comma-separated override queries")
     ap.add_argument("--location", default="India", help="Job search location")
     ap.add_argument("--max-per-query", type=int, default=8, help="Max jobs per query")
+    ap.add_argument("--insecure", action="store_true", help="Disable TLS cert check (corporate proxies only)")
     ap.add_argument("--out", type=Path, default=Path("output/scraped_jobs.json"))
     args = ap.parse_args()
 
@@ -186,7 +259,7 @@ def main():
     if not queries:
         raise SystemExit("No search queries inferred or supplied. Pass --queries.")
 
-    results = asyncio.run(scrape_and_verify(profile, queries, args.location, args.max_per_query))
+    results = asyncio.run(scrape_and_verify(profile, queries, args.location, args.max_per_query, insecure=args.insecure))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"\n[✓] Saved {len(results)} active verified/fallback jobs to {args.out}")

@@ -1,8 +1,24 @@
-resume_drop/*.pdf
-resume_drop/*.docx
-output/*.json
-output/*.html
-output/*.md
+# Candidate inputs & generated reports (never commit PII)
+resume_drop/*
+!resume_drop/README.md
+output/*
+!output/.gitkeep
+
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+.venv/
+venv/
+
+# Python caches & test artifacts
 __pycache__/
-*.pyc
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
 .DS_Store
