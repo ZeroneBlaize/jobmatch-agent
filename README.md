@@ -6,25 +6,32 @@ Designed around a clean **thin-pointer architecture** compatible with both **Cla
 
 ---
 
+## Security & Privacy Guarantees
+
+- **Zero Credential / API Key Exposure:** Runs 100% locally with zero API keys, tokens, or external LLM/telemetry calls.
+- **PII Redaction by Default:** `tools/resume_parser.py` evaluates emails and phones in memory for ATS diagnostics (`has_email`, `has_phone`), masks PII inside warning snippets, and never writes raw emails, phone numbers, local host directory paths, or resume excerpts to `output/profile.json`.
+- **XSS & Link Injection Hardening:** `tools/scorer_and_report.py` HTML-escapes all candidate/ATS values, escapes `<`/`>`/`&` inside inline `<script>` JSON, enforces strict `http(s)` scheme checks on links (`rel="noopener noreferrer"`), and escapes Markdown table delimiters.
+- **Strict TLS & Input Boundaries:** `tools/job_scraper.py` enables TLS verification by default (`ignore_https_errors=False`), uses percent-encoded `urlencode` parameters, and treats every scraped posting strictly as untrusted data. `.docx` XML parsing uses `defusedxml` with a 10 MB decompression guard.
+
+See [`SECURITY.md`](SECURITY.md) for details.
+
+---
+
 ## Features
 
 1. **Universal Resume Loader & ATS Checker (`tools/resume_parser.py`)**
-   - Supports `.pdf` (`pypdf` primary, `pdftotext` fallback) and `.docx` (`python-docx`).
-   - Checks literal email/phone extractability and Workday-breaking non-ASCII date dashes (`--ascii-dates`).
-   - Automatically detects education level, internships vs. full-time experience years, technical tools/skills, and suggests **target job titles** matched to your background.
+   - Supports `.pdf` (pure-Python `pypdf`, zero shell subprocess execution) and `.docx` (`python-docx` primary, size-guarded `defusedxml` ZIP fallback).
+   - Checks email/phone extractability and Workday-breaking non-ASCII date dashes without saving raw PII.
+   - Detects education level, inferred experience years, technical tools/skills (with strict word-boundary token matching), and suggests **target job titles**.
 2. **Playwright Live Scraper + JD Verifier (`tools/job_scraper.py`)**
-   - Automatically adds LinkedIn's entry-level filter (`f_E=1,2`) when the candidate is a fresher or has `0-1` years of experience, and filters to recent postings (`f_TPR=r2592000`).
-   - Visits each posting URL to **read and verify the actual Job Description (JD)**.
-   - Filters out removed (`404`) and closed (`"No longer accepting applications"`) postings.
-   - **Graceful Fallback:** If a portal temporarily blocks or rate-limits (`429`/`403`) the JD detail page, it retains the listing with a clear **`VERIFY_JD` / General Role Description** fallback instead of crashing or fabricating JD claims.
+   - Automatically adds LinkedIn's entry-level filter (`f_E=1,2`) when the candidate has `<= 1.5` years experience, and filters recent postings (`f_TPR=r2592000`).
+   - Inspects each live posting URL to verify the **actual Job Description (JD)**, dropping `404`/closed listings.
+   - **Graceful Fallback:** Marks rate-limited (`429`/`403`) pages as `VERIFY_JD` with a clear General Role Description fallback instead of silently dropping roles or guessing requirements.
 3. **Experience Gatekeeper & Honest Scorer (`tools/scorer_and_report.py`)**
-   - **Can Apply? Gate:**
-     - `ELIGIBLE`: Experience stated in the JD fits the candidate (`fresher`, `0-1 yr`, `0-2 yrs`, `trainee`).
-     - `STRETCH`: The actual JD demands multi-year post-degree experience (`3-5+ yrs`, `5+ yrs`, `Senior`, `Lead`), clearly flagged with the exact experience quote from the JD.
-     - `VERIFY_JD`: Detail fetch was rate-limited; relies on title/general role profile.
-   - **Honest "Why You Are Good" & "Gaps" Breakdown:** Matches candidate skills, degrees, and projects directly against JD terms (and honors `--exclude` negative constraints like excluding deep-learning roles if the user has no ML coursework).
+   - **Can Apply? Gate:** `ELIGIBLE` (experience fits), `STRETCH` (multi-year/senior requirement flagged with quote), or `VERIFY_JD` (rate-limited fallback).
+   - **Honest "Why You Are Good" & "Gaps" Breakdown:** Supports `--exclude` constraints for missing skills.
 4. **Live Interactive HTML Dashboard (`output/dashboard.html`)**
-   - Self-contained offline web dashboard with links, Fit Score (`0-100`), Experience Eligibility badges (`Can Apply` vs `Stretch`), JD Verification badge (`JD Verified` vs `General Fallback`), dark/light mode, search bar, and category filters.
+   - Self-contained offline dashboard with Fit Score (`0-100`), Eligibility badges, JD verification status, search bar, filters, and Dark/Light mode.
 
 ---
 
@@ -37,7 +44,7 @@ playwright install chromium
 ```
 
 ### 2. Run One Command on Any Resume
-Drop your resume in `resume_drop/` (or pass its path directly):
+Drop your resume in `resume_drop/` (git-ignored) or pass a path directly:
 ```bash
 python tools/run_jobmatch.py --resume resume_drop/my_cv.pdf --location "India"
 ```
@@ -47,9 +54,14 @@ Optional flags:
 * `--exclude "pytorch,tensorflow,deep learning"` — penalize roles requiring skills you don't have
 * `--max-per-query 10` — cap scraped postings per title
 
-### 3. Use Inside Claude Code or Antigravity
+### 3. Run Automated Tests
+```bash
+PYTHONDONTWRITEBYTECODE=1 pytest -q
+```
+
+### 4. Use Inside Claude Code or Antigravity
 * **Claude Code:** Run `/match` or `/match resume_drop/my_cv.pdf`
-* **Antigravity:** Ask the agent to run `@job-matcher` on your resume (auto-discovered via `.agents/skills/job-matcher/SKILL.md` and `AGENTS.md`).
+* **Antigravity:** Trigger `@job-matcher` via `.agents/skills/job-matcher/SKILL.md` and `AGENTS.md`.
 
 ---
 
@@ -57,20 +69,25 @@ Optional flags:
 
 ```text
 JobMatch_Engine/
-├── AGENTS.md                        # Antigravity / Codex entrypoint (single source of truth)
+├── AGENTS.md                        # Antigravity / Codex entrypoint
 ├── CLAUDE.md                        # Claude Code entrypoint
-├── requirements.txt                 # Clean Python dependencies
-├── requirements_freeze.txt          # Pinned reference versions
+├── SECURITY.md                      # Privacy-by-design & vulnerability policy
+├── LICENSE                          # MIT License
+├── requirements.txt                 # Exact pinned dependencies
+├── requirements_freeze.txt          # Pinned reference lockfile
+├── .github/workflows/ci.yml         # Least-privilege GitHub Actions test & leak-check CI
 ├── .agents/skills/job-matcher/
 │   └── SKILL.md                     # Portable Agent Skill specification
 ├── .claude/
 │   ├── commands/match.md            # /match workflow for Claude Code
 │   └── agents/jd-verifier.md        # Read-only subagent prompt for JD verification
 ├── tools/
-│   ├── resume_parser.py             # Parse PDF/DOCX + ATS checks + infer queries
-│   ├── job_scraper.py               # Playwright scraper + live JD verification + general fallback
-│   ├── scorer_and_report.py         # Experience gatekeeper + 0-100 scorer + HTML dashboard
+│   ├── resume_parser.py             # Resume parser + PII-safe ATS checker + role suggester
+│   ├── job_scraper.py               # Playwright scraper + live JD verifier + fallback
+│   ├── scorer_and_report.py         # Experience gatekeeper + XSS-safe HTML dashboard
 │   └── run_jobmatch.py              # Unified CLI runner
-├── resume_drop/                     # Put candidate resumes here
-└── output/                          # Generated JSON, ranked MD, and live dashboard.html
+├── tests/
+│   └── test_jobmatch.py             # Offline pytest suite (PII redaction, XSS, gating)
+├── resume_drop/                     # Drop candidate resumes here (git-ignored)
+└── output/                          # Generated JSON, MD, and HTML (git-ignored)
 ```

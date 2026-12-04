@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest==9.1.1
+
+      - name: Run syntax verification & tests
+        run: |
+          python -c "import ast, pathlib; [ast.parse(p.read_text(encoding='utf-8'), str(p)) for p in [*pathlib.Path('tools').glob('*.py'), *pathlib.Path('tests').glob('*.py')]]"
+          PYTHONDONTWRITEBYTECODE=1 pytest -v -p no:cacheprovider
+
+      - name: Verify no committed secrets or unsafe TLS flags
+        run: |
+          ! grep -rnE "(ghp_|github_pat_|AKIA|AIza|sk-[A-Za-z0-9]{20,}|ignore_https_errors=True)" tools .agents .claude README.md
