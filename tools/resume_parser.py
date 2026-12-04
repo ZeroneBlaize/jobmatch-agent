@@ -137,7 +137,11 @@ def parse_resume(path: Path, explicit_years: float | None = None, excluded_skill
     excluded_set = {e.strip().lower() for e in (excluded_skills or []) if e.strip()}
 
     for domain, keywords in SKILL_TAXONOMY.items():
-        hits = [kw for kw in keywords if kw in tl and kw not in excluded_set]
+        hits = [
+            kw.strip() for kw in keywords
+            if kw.strip().lower() not in excluded_set
+            and re.search(rf"(?<![a-z0-9]){re.escape(kw.strip().lower())}(?![a-z0-9])", tl)
+        ]
         if hits:
             detected_domains[domain] = hits
             matched_tokens.extend(hits)
