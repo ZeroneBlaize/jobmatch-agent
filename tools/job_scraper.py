@@ -12,10 +12,79 @@ Playwright Live Job Scraper & Real JD Verifier.
 import argparse
 import asyncio
 import json
+import random
 import re
+import time
+from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlencode, urlparse, urlunparse
+
+RETRYABLE_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
+
+
+def compute_retry_delay_ms(
+    headers: dict[str, str] | None,
+    attempt: int,
+    base_delay_ms: int = 3000,
+    max_delay_ms: int = 30000,
+) -> int:
+    """Honor upstream Retry-After header when present; else capped exponential backoff with jitter."""
+    norm = {k.lower(): v for k, v in (headers or {}).items()}
+    retry_after = norm.get("retry-after", "").strip()
+    if retry_after:
+        try:
+            sec = float(retry_after)
+            if sec >= 0:
+                return int(sec * 1000)
+        except ValueError:
+            try:
+                target_ts = parsedate_to_datetime(retry_after).timestamp()
+                return max(0, int((target_ts - time.time()) * 1000))
+            except Exception:
+                pass
+    cap = min(base_delay_ms * (2 ** attempt), max_delay_ms)
+    return random.randint(max(500, cap // 2), cap)
+
+
+async def _goto_and_wait(
+    page,
+    url: str,
+    wait_selector: str | None,
+    timeout_ms: int = 25000,
+    wait_selector_ms: int = 8000,
+    max_retries: int = 2,
+    max_retry_wait_ms: int = 25000,
+) -> tuple[int, str]:
+    """Navigate politely, wait for dynamic selector + load settle, and respect Retry-After on 429/5xx."""
+    code = 0
+    for attempt in range(max_retries + 1):
+        resp = await page.goto(url, timeout=timeout_ms, wait_until="domcontentloaded")
+        code = resp.status if resp else 0
+        if code in RETRYABLE_STATUSES:
+            if attempt == max_retries:
+                break
+            headers = await resp.all_headers() if resp else {}
+            delay_ms = compute_retry_delay_ms(headers, attempt)
+            if delay_ms > max_retry_wait_ms:
+                print(f"  [RateLimit HTTP {code}] Requested wait {delay_ms/1000:.1f}s exceeds budget; using fallback.")
+                break
+            print(f"  [RateLimit HTTP {code}] Waiting {delay_ms/1000:.1f}s before retry ({attempt + 1}/{max_retries})...")
+            await asyncio.sleep(delay_ms / 1000.0)
+            continue
+        break
+
+    if code == 200:
+        if wait_selector:
+            try:
+                await page.wait_for_selector(wait_selector, timeout=wait_selector_ms)
+            except Exception:
+                pass
+        try:
+            await page.wait_for_load_state("networkidle", timeout=3500)
+        except Exception:
+            pass
+    return code, await page.content()
 
 
 class _JobPageParser(HTMLParser):
@@ -102,7 +171,7 @@ def extract_years_requirement(jd_text: str) -> tuple[str, int | None, int | None
 
     matches = re.findall(
         r"(?:minimum\s+|at\s+least\s+)?(\d{1,2})\s*(?:-|to|\+)?\s*(\d{1,2})?\s*\+?\s*years?\s+"
-        r"(?:of\s+)?(?:relevant\s+|hands-on\s+|work\s+|industry\s+|professional\s+)?experience",
+        r"(?:of\s+)?(?:relevant\s+|hands-on\s+|work\s+|industry\s+|professional\s+)?(?:experience|exp\b)",
         tl,
     )
     if not matches:
@@ -123,6 +192,8 @@ async def scrape_and_verify(
     location: str,
     max_per_query: int,
     insecure: bool = False,
+    delay_ms: int = 2200,
+    max_retries: int = 2,
 ) -> list[dict]:
     from playwright.async_api import async_playwright
 
@@ -138,13 +209,22 @@ async def scrape_and_verify(
         )
         page = await context.new_page()
 
-        for q in queries:
+        for idx, q in enumerate(queries):
+            if idx > 0 and delay_ms > 0:
+                await asyncio.sleep((delay_ms + random.randint(0, 800)) / 1000.0)
             url = build_search_url(q, location, is_entry)
             try:
-                await page.goto(url, timeout=25000, wait_until="domcontentloaded")
-                await page.wait_for_timeout(1800)
-                await page.mouse.wheel(0, 1200)
-                await page.wait_for_timeout(1000)
+                code, _ = await _goto_and_wait(
+                    page,
+                    url,
+                    wait_selector=".base-card",
+                    timeout_ms=25000,
+                    wait_selector_ms=9000,
+                    max_retries=max_retries,
+                )
+                if code == 200:
+                    await page.mouse.wheel(0, 1200)
+                    await page.wait_for_timeout(1200)
 
                 cards = await page.locator(".base-card").all()
                 added = 0
@@ -180,13 +260,15 @@ async def scrape_and_verify(
                         "entry_filter_used": is_entry,
                     })
                     added += 1
-                print(f"[Scrape] '{q}': +{added} postings")
+                print(f"[Scrape HTTP {code}] '{q}': +{added} postings")
             except Exception as e:
                 print(f"[Scrape ERR] '{q}': {e}")
 
         verified_results = []
         print(f"\n[*] Verifying actual Job Descriptions for {len(candidates)} candidates...")
-        for job in candidates:
+        for j_idx, job in enumerate(candidates):
+            if j_idx > 0 and delay_ms > 0:
+                await asyncio.sleep((delay_ms + random.randint(0, 900)) / 1000.0)
             jd_verified = False
             jd_text = ""
             removed = False
@@ -194,10 +276,15 @@ async def scrape_and_verify(
             min_yr, max_yr = None, None
 
             try:
-                resp = await page.goto(job["url"], wait_until="domcontentloaded", timeout=15000)
-                code = resp.status if resp else 0
-                await page.wait_for_timeout(1300)
-                body_txt, jd_markup_txt = parse_job_html(await page.content())
+                code, raw_html = await _goto_and_wait(
+                    page,
+                    job["url"],
+                    wait_selector=".show-more-less-html__markup",
+                    timeout_ms=20000,
+                    wait_selector_ms=7500,
+                    max_retries=max_retries,
+                )
+                body_txt, jd_markup_txt = parse_job_html(raw_html)
                 body_l = body_txt.lower()
 
                 if code in (404, 410) or "was not found" in body_l or "page not found" in body_l:
@@ -208,11 +295,11 @@ async def scrape_and_verify(
                     if jd_markup_txt:
                         jd_text = jd_markup_txt
                         jd_verified = True
-                        req_note, min_yr, max_yr = extract_years_requirement(jd_text)
+                        req_note, min_yr, max_yr = extract_years_requirement(f"{job['title']}\n{jd_text}")
                     elif code == 200 and len(body_txt) > 500:
                         jd_text = body_txt[:3000]
                         jd_verified = True
-                        req_note, min_yr, max_yr = extract_years_requirement(jd_text)
+                        req_note, min_yr, max_yr = extract_years_requirement(f"{job['title']}\n{jd_text}")
                     else:
                         req_note = f"General Description Fallback (HTTP {code} blocked JD fetch)"
             except Exception as e:
@@ -250,6 +337,8 @@ def main():
     ap.add_argument("--queries", default="", help="Comma-separated override queries")
     ap.add_argument("--location", default="India", help="Job search location")
     ap.add_argument("--max-per-query", type=int, default=8, help="Max jobs per query")
+    ap.add_argument("--delay-ms", type=int, default=2200, help="Polite delay between page fetches (ms)")
+    ap.add_argument("--max-retries", type=int, default=2, help="Max retries on 429/5xx responses")
     ap.add_argument("--insecure", action="store_true", help="Disable TLS cert check (corporate proxies only)")
     ap.add_argument("--out", type=Path, default=Path("output/scraped_jobs.json"))
     args = ap.parse_args()
@@ -259,7 +348,17 @@ def main():
     if not queries:
         raise SystemExit("No search queries inferred or supplied. Pass --queries.")
 
-    results = asyncio.run(scrape_and_verify(profile, queries, args.location, args.max_per_query, insecure=args.insecure))
+    results = asyncio.run(
+        scrape_and_verify(
+            profile,
+            queries,
+            args.location,
+            args.max_per_query,
+            insecure=args.insecure,
+            delay_ms=args.delay_ms,
+            max_retries=args.max_retries,
+        )
+    )
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"\n[✓] Saved {len(results)} active verified/fallback jobs to {args.out}")

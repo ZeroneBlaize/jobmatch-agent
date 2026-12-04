@@ -49,13 +49,18 @@ def score_and_evaluate(profile: dict, jobs: list[dict]) -> list[dict]:
         # 1. Experience Gate ("Can You Apply?")
         senior_title_words = ["senior", "sr.", "sr ", "lead ", " lead", "principal", "manager", "director", "architect", "staff ", "vp "]
         has_senior_title = any(w in title_l for w in senior_title_words)
+        title_yr_match = re.search(r"\b(\d{1,2})\s*(?:-|to|\+)\s*\d{0,2}\s*\+?\s*years?\b", title_l)
+        if min_yr is None and title_yr_match:
+            min_yr = int(title_yr_match.group(1))
 
         if has_senior_title:
             can_apply = "STRETCH"
             apply_reason = "Title indicates Senior/Lead/Manager level"
         elif min_yr is not None and min_yr > cand_years + 1.5:
             can_apply = "STRETCH"
-            apply_reason = j.get("exp_note", f"JD asks for {min_yr}+ years")
+            apply_reason = j.get("exp_note", f"Requires {min_yr}+ years")
+            if apply_reason == "Years Not Explicitly Stated":
+                apply_reason = f"Title specifies {min_yr}+ years"
         elif jd_verified and min_yr is not None and min_yr <= cand_years + 1.0:
             can_apply = "ELIGIBLE"
             apply_reason = j.get("exp_note", "Matches your experience level")

@@ -27,6 +27,8 @@ def main():
     ap.add_argument("--exp-years", type=float, default=None, help="Override inferred experience years")
     ap.add_argument("--exclude", default="", help="Comma-separated skills to treat as absent/excluded")
     ap.add_argument("--max-per-query", type=int, default=8, help="Max postings scraped per query")
+    ap.add_argument("--delay-ms", type=int, default=2200, help="Polite delay between page fetches (ms)")
+    ap.add_argument("--max-retries", type=int, default=2, help="Max retries on 429/5xx responses")
     ap.add_argument("--insecure", action="store_true", help="Disable TLS cert check (corporate proxies only)")
     ap.add_argument("--out-dir", type=Path, default=Path("output"), help="Output directory")
     args = ap.parse_args()
@@ -42,7 +44,15 @@ def main():
     print(f"[✓] Profile loaded ({profile['experience_years']} yrs) -> Target Queries: {queries}")
 
     jobs = asyncio.run(
-        scrape_and_verify(profile, queries, args.location, args.max_per_query, insecure=args.insecure)
+        scrape_and_verify(
+            profile,
+            queries,
+            args.location,
+            args.max_per_query,
+            insecure=args.insecure,
+            delay_ms=args.delay_ms,
+            max_retries=args.max_retries,
+        )
     )
     (out_dir / "scraped_jobs.json").write_text(json.dumps(jobs, indent=2, ensure_ascii=False), encoding="utf-8")
 
