@@ -1,0 +1,8 @@
+resume_drop/*.pdf
+resume_drop/*.docx
+output/*.json
+output/*.html
+output/*.md
+__pycache__/
+*.pyc
+.DS_Store
