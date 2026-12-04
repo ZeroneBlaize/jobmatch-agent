@@ -53,6 +53,8 @@ Optional flags:
 * `--exp-years 0` — explicitly set post-degree paid years (`0` for freshers, `1`, `2`, etc.)
 * `--exclude "pytorch,tensorflow,deep learning"` — penalize roles requiring skills you don't have
 * `--max-per-query 10` — cap scraped postings per title
+* `--delay-ms 2200` — polite pause with jitter between page loads (`ms`)
+* `--max-retries 2` — bounded `Retry-After` / backoff retries on `429`/`5xx`
 
 ### 3. Run Automated Tests
 ```bash
