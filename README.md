@@ -49,12 +49,12 @@ Drop your resume in `resume_drop/` (git-ignored) or pass a path directly:
 python tools/run_jobmatch.py --resume resume_drop/my_cv.pdf --location "India"
 ```
 Optional flags:
-* `--queries "GIS Specialist,GIS Analyst,Remote Sensing"` — override auto-suggested job titles
-* `--exp-years 0` — explicitly set post-degree paid years (`0` for freshers, `1`, `2`, etc.)
-* `--exclude "pytorch,tensorflow,deep learning"` — penalize roles requiring skills you don't have
-* `--max-per-query 10` — cap scraped postings per title
-* `--delay-ms 2200` — polite pause with jitter between page loads (`ms`)
-* `--max-retries 2` — bounded `Retry-After` / backoff retries on `429`/`5xx`
+* `--queries "GIS Specialist,GIS Analyst,Remote Sensing"` â€” override auto-suggested job titles
+* `--exp-years 0` â€” explicitly set post-degree paid years (`0` for freshers, `1`, `2`, etc.)
+* `--exclude "pytorch,tensorflow,deep learning"` â€” penalize roles requiring skills you don't have
+* `--max-per-query 10` â€” cap scraped postings per title
+* `--delay-ms 2200` â€” polite pause with jitter between page loads (`ms`)
+* `--max-retries 2` â€” bounded `Retry-After` / backoff retries on `429`/`5xx`
 
 ### 3. Run Automated Tests
 ```bash
@@ -71,25 +71,29 @@ PYTHONDONTWRITEBYTECODE=1 pytest -q
 
 ```text
 JobMatch_Engine/
-├── AGENTS.md                        # Antigravity / Codex entrypoint
-├── CLAUDE.md                        # Claude Code entrypoint
-├── SECURITY.md                      # Privacy-by-design & vulnerability policy
-├── LICENSE                          # MIT License
-├── requirements.txt                 # Exact pinned dependencies
-├── requirements_freeze.txt          # Pinned reference lockfile
-├── .github/workflows/ci.yml         # Least-privilege GitHub Actions test & leak-check CI
-├── .agents/skills/job-matcher/
-│   └── SKILL.md                     # Portable Agent Skill specification
-├── .claude/
-│   ├── commands/match.md            # /match workflow for Claude Code
-│   └── agents/jd-verifier.md        # Read-only subagent prompt for JD verification
-├── tools/
-│   ├── resume_parser.py             # Resume parser + PII-safe ATS checker + role suggester
-│   ├── job_scraper.py               # Playwright scraper + live JD verifier + fallback
-│   ├── scorer_and_report.py         # Experience gatekeeper + XSS-safe HTML dashboard
-│   └── run_jobmatch.py              # Unified CLI runner
-├── tests/
-│   └── test_jobmatch.py             # Offline pytest suite (PII redaction, XSS, gating)
-├── resume_drop/                     # Drop candidate resumes here (git-ignored)
-└── output/                          # Generated JSON, MD, and HTML (git-ignored)
+â”œâ”€â”€ AGENTS.md                        # Antigravity / Codex entrypoint
+â”œâ”€â”€ CLAUDE.md                        # Claude Code entrypoint
+â”œâ”€â”€ SECURITY.md                      # Privacy-by-design & vulnerability policy
+â”œâ”€â”€ LICENSE                          # MIT License
+â”œâ”€â”€ requirements.txt                 # Exact pinned dependencies
+â”œâ”€â”€ requirements_freeze.txt          # Pinned reference lockfile
+â”œâ”€â”€ .github/workflows/ci.yml         # Least-privilege GitHub Actions test & leak-check CI
+â”œâ”€â”€ .agents/skills/job-matcher/
+â”‚   â””â”€â”€ SKILL.md                     # Portable Agent Skill specification
+â”œâ”€â”€ .claude/
+â”‚   â”œâ”€â”€ commands/match.md            # /match workflow for Claude Code
+â”‚   â””â”€â”€ agents/jd-verifier.md        # Read-only subagent prompt for JD verification
+â”œâ”€â”€ tools/
+â”‚   â”œâ”€â”€ resume_parser.py             # Resume parser + PII-safe ATS checker + role suggester
+â”‚   â”œâ”€â”€ job_scraper.py               # Playwright scraper + live JD verifier + fallback
+â”‚   â”œâ”€â”€ scorer_and_report.py         # Experience gatekeeper + XSS-safe HTML dashboard
+â”‚   â””â”€â”€ run_jobmatch.py              # Unified CLI runner
+â”œâ”€â”€ tests/
+â”‚   â””â”€â”€ test_jobmatch.py             # Offline pytest suite (PII redaction, XSS, gating)
+â”œâ”€â”€ resume_drop/                     # Drop candidate resumes here (git-ignored)
+â””â”€â”€ output/                          # Generated JSON, MD, and HTML (git-ignored)
 ```
+
+## Contact
+
+Questions, feedback, or collaboration: [sahildeshpande1098+github@gmail.com](mailto:sahildeshpande1098+github@gmail.com).
