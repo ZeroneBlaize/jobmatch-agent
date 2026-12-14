@@ -347,7 +347,15 @@ async def _fetch_http_with_retries(
         try:
             resp = await session.get(url, timeout=25)
             code = int(getattr(resp, "status", 0) or 0)
-            raw_html = str(getattr(resp, "html_content", "") or "")
+            body_bytes = getattr(resp, "body", None)
+            if isinstance(body_bytes, (bytes, bytearray)) and body_bytes:
+                enc = str(getattr(resp, "encoding", None) or "utf-8")
+                try:
+                    raw_html = bytes(body_bytes).decode(enc, errors="replace")
+                except LookupError:
+                    raw_html = bytes(body_bytes).decode("utf-8", errors="replace")
+            else:
+                raw_html = str(getattr(resp, "html_content", "") or "")
             if code in RETRYABLE_STATUSES:
                 if attempt == max_retries:
                     break

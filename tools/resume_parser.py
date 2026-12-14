@@ -35,9 +35,9 @@ SKILL_TAXONOMY = {
     "Hydrology & Flood Hydraulics": ["hydrology", "hydraulic", "flood", "hec-ras", "tuflow", "infoworks", "stormwater", "catchment", "drainage", "watershed"],
     "Geology & Earth Exploration": ["geology", "stratigraphy", "mineral", "exploration", "borehole", "core logging", "basin analysis", "geotechnical", "structural geology"],
     "Civil & Structural Engineering": ["civil engineering", "autocad", "revit", "boq", "structural", "bearing capacity", "site supervision"],
-    "Machine Learning & AI": ["machine learning", "deep learning", "pytorch", "tensorflow", "scikit-learn", "neural network", "llm", "nlp"],
+    "Machine Learning & AI": ["machine learning", "deep learning", "pytorch", "tensorflow", "scikit-learn", "neural network", "llm", "nlp", "rag", "prompt engineering", "structured outputs", "multi-agent"],
     "Data & SQL Analytics": ["sql", "postgresql", "excel", "power bi", "tableau", "r", "stata", "statistics", "forecasting"],
-    "Software & Web Engineering": ["javascript", "typescript", "react", "node", "java", "c++", "fortran", "docker", "aws", "azure", "git", "html", "css"],
+    "Software & Web Engineering": ["javascript", "typescript", "react", "node", "java", "c++", "fortran", "docker", "aws", "azure", "git", "linux", "bash", "ci/cd", "rest api", "rest apis", "html", "css"],
 }
 
 # Domain tracks -> suggested search queries if resume matches those skills
