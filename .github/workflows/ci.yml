@@ -27,10 +27,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt "pytest>=8.0,<10"
 
-      - name: Run harness doctor, syntax verification & tests
+      - name: Run harness doctor, evals, syntax verification & tests
         run: |
           python -c "import ast, pathlib; [ast.parse(p.read_text(encoding='utf-8'), str(p)) for p in [*pathlib.Path('tools').glob('*.py'), *pathlib.Path('tests').glob('*.py')]]"
           python tools/run_jobmatch.py --doctor --json
+          python tools/run_jobmatch.py --eval --json
           PYTHONDONTWRITEBYTECODE=1 pytest -v -p no:cacheprovider
 
       - name: Verify no committed secrets or unsafe TLS flags

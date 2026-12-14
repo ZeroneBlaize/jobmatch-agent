@@ -1,58 +1,56 @@
 ---
 name: job-matcher
-description: Parse any user's PDF or DOCX resume, suggest matching job titles, scrape live jobs with Scrapling (HTTP TLS-stealth + stealth browser fallback), verify actual Job Descriptions for experience eligibility ("can they apply or not?"), score fit with "why you fit" explanations, and output an interactive HTML dashboard with clickable apply links.
+description: Parse any user's PDF or DOCX resume, stress-test real extracted values via an optional Grill-Me gate (--skip-grill supported), scrape live jobs + startup boards with Scrapling, verify real JDs for experience eligibility, generate an interactive HTML + CSV dashboard, and report missing in-demand skill upgrades.
 ---
 
 # Job Matcher Skill
 
 ## When to Use
-Use whenever a user provides or points to a resume (`.pdf` or `.docx`) and asks what jobs match their profile, whether they meet the experience requirements, and wants a ranked HTML list with links.
+Use whenever a user provides or points to a resume (`.pdf` or `.docx`) and asks what jobs match their profile, whether they meet experience requirements, which skills/resume edits would boost callbacks, and wants a ranked HTML/CSV tracker.
 
 ## Workflow Steps
 
-0. **HarnessPreflight (optional when setting up a fresh machine):**
+0. **Harness Preflight (optional when setting up a fresh machine):**
    ```bash
    python tools/run_jobmatch.py --doctor --json
+   python tools/run_jobmatch.py --eval --json
    ```
 
-1. **Parse Resume & Check ATS Health:**
+1. **Parse Resume & Extract Real Verification Facts:**
    Run:
    ```bash
    python tools/resume_parser.py --resume "<path-to-resume>" --out output/profile.json
    ```
-   Review the extracted skills, degrees, inferred post-degree experience years, ATS warnings (e.g., non-ASCII dashes in date ranges or missing literal tool keywords), and suggested job search queries.
+   Inspect `output/profile.json` (`experience_years`, `verification_facts.date_ranges`, `verification_facts.single_mention_skills`, `ats_check.warnings`, and `suggested_queries`).
 
-2. **Confirm Suggested Roles (Interactive Check):**
-   Present to the user:
-   - Detected experience level (`Fresher / 0-1 Yr` vs `1-3 Yrs` vs `3+ Yrs`)
-   - Detected skills & domain strengths
-   - **Proposed target job titles** (e.g., *"Based on your resume, you are a strong fit for X, Y, Z. Should I search for these or change any?"*)
-   - Ask if any skill should be marked as excluded/missing (e.g., `"no formal ML"`).
+2. **Grill Me Confirmation Gate (with Skip Option):**
+   Unless the user passed `--skip-grill`, stress-test real extracted values before scraping (via `python tools/grill_me.py --profile output/profile.json` or interactively in chat using `/grill-me`):
+   - Confirm real post-degree paid years vs student/internship spans.
+   - Confirm weak/single-mention skills to exclude (`excluded_skills`).
+   - Review ATS warnings and date dashes.
+   - Confirm target roles, location, remote startup inclusion (`--sources startups` / `--sources all`), and dealbreakers.
+   - Always offer an explicit **Skip** shortcut (`--skip-grill` or `[S]`).
 
-3. **Run Scrapling Live Scrape + JD Verification:**
+3. **Run Scrapling Multi-Source Scrape + JD Verification:**
    Run:
    ```bash
-   python tools/job_scraper.py --profile output/profile.json --location "India" --engine auto --out output/scraped_jobs.json
+   python tools/job_scraper.py --profile output/profile.json --location "India" --engine auto --sources auto --out output/scraped_jobs.json
    ```
-   This:
-   - Uses recent-only filters (`f_TPR=r2592000`) and automatically applies entry-level filters (`f_E=1,2`) when the candidate has `<= 1.5` years experience.
-   - Enforces `SCRAPLING_INTERNAL_REQUESTS=0` SSRF protection and starts with fast TLS-impersonated `FetcherSession`, automatically escalating to `AsyncStealthySession` if JS/anti-bot walls appear (or falling back cleanly if browser binaries are absent).
-   - Uses Scrapling's `Selector` to inspect each live posting's actual **Job Description**, dropping `404`/closed listings and extracting stated minimum experience (`0-1 yr`, `fresher`, `2+ yrs`, `3-5+ yrs`, etc.).
-   - Falls back cleanly to `VERIFY_JD` with a clear general role description if a portal blocks/rate-limits the detail fetch.
+   - Scrapes LinkedIn (with Scrapling TLS-stealth HTTP -> automatic stealth browser escalation) and startup/remote boards (**Himalayas**, **RemoteOK**, **Remotive**, **Arbeitnow**) cleanly.
+   - Verifies real **Job Descriptions** via Scrapling `Selector`, dropping `404`/closed listings and accurately gating `2+`/`3+` yr requirements.
 
-4. **Score, Gate & Render Live HTML Dashboard:**
+4. **Score, Upgrade Advisor & Dashboard Export:**
    Run:
    ```bash
    python tools/scorer_and_report.py --profile output/profile.json --jobs output/scraped_jobs.json --out-dir output/
    ```
-   Or execute Steps 1, 3, and 4 together (with machine-readable `--json` output and `output/run_manifest.json`):
+   Or execute Steps 1–4 together cleanly:
    ```bash
    python tools/run_jobmatch.py --resume "<path-to-resume>" --location "India" --json
    ```
 
-5. **Deliver Results:**
-   - Share `output/dashboard.html`, `output/ranked_jobs.md`, and `output/run_manifest.json`.
-   - Clearly distinguish:
-     - **`ELIGIBLE` (Can Apply):** Matches experience & skills cleanly.
-     - **`STRETCH` (Check Before Applying):** Title or actual JD requires more years (e.g., `2+ years`, `3-4 years`).
-     - **`VERIFY_JD` (General Fallback):** JD detail page could not be fetched; review requirements at the link.
+5. **Deliver Matches & Resume Upgrade Report:**
+   - Share `output/dashboard.html`, `output/ranked_jobs.md`, `output/applications.csv`, and **`output/resume_suggestions.md`**.
+   - Highlight:
+     - **`ELIGIBLE`**, **`STRETCH`**, and **`VERIFY_JD`** breakdown.
+     - **Skills & Resume Upgrade Suggestions**: top missing skills requested across verified JDs + grounded ATS/framing fixes + direct links to **Wellfound**, **YC Work at a Startup**, **Himalayas**, and **HiringCafe**.

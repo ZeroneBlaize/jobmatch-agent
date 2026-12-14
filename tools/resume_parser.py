@@ -186,6 +186,52 @@ def detect_experience_years(raw_text: str, explicit_years: float | None = None) 
     return 1.0, "default_early_career"
 
 
+def extract_verification_facts(
+    raw_text: str,
+    detected_domains: dict[str, list[str]],
+    matched_tokens: list[str],
+) -> dict:
+    """Extract PII-redacted factual signals from resume text for Grill-Me confirmation."""
+    redacted_lines = [
+        " ".join(_redact_pii(line).split())
+        for line in raw_text.splitlines()
+        if line.strip()
+    ]
+    date_ranges: list[str] = []
+    exp_signals: list[str] = []
+    date_pat = re.compile(
+        rf"\b(?:19|20)\d{{2}}\s*[-{NON_ASCII_DASHES}]\s*(?:(?:19|20)\d{{2}}|present|current)\b",
+        re.IGNORECASE,
+    )
+    exp_pat = re.compile(
+        r"\b(?:\d+(?:\.\d+)?\+?\s*(?:years?|yrs?)\s+(?:of\s+)?(?:[a-z]+\s+){0,2}(?:experience|exp)|intern(?:ship)?|fresher|m\.?sc|m\.?tech|b\.?tech|ph\.?d)\b",
+        re.IGNORECASE,
+    )
+    for line in redacted_lines:
+        for dm in date_pat.findall(line):
+            norm_dm = " ".join(dm.split())
+            if norm_dm not in date_ranges:
+                date_ranges.append(norm_dm)
+        if exp_pat.search(line):
+            snippet = line[:140]
+            if snippet not in exp_signals:
+                exp_signals.append(snippet)
+
+    borderline_domains = {
+        dom: hits for dom, hits in detected_domains.items() if len(hits) == 1
+    }
+    single_mention_skills = [
+        tok for tok in sorted(set(matched_tokens))
+        if len(re.findall(rf"(?<![a-z0-9]){re.escape(tok.lower())}(?![a-z0-9])", raw_text.lower())) == 1
+    ]
+    return {
+        "date_ranges": date_ranges[:8],
+        "experience_signals": exp_signals[:5],
+        "borderline_domains": borderline_domains,
+        "single_mention_skills": single_mention_skills[:12],
+    }
+
+
 def parse_resume(path: Path, explicit_years: float | None = None, excluded_skills: list[str] | None = None) -> dict:
     """Parse resume text into an anonymized skill & eligibility profile."""
     raw_text, pages, extractor = extract_resume_text(path)
@@ -222,6 +268,7 @@ def parse_resume(path: Path, explicit_years: float | None = None, excluded_skill
         r"(?:M\.Tech|M\.Sc|B\.Tech|B\.Sc|M\.S\.?|B\.S\.?|B\.E\.|B\.A\.|M\.A\.|MCA|BCA|MBA|Ph\.?D)\b",
         raw_text,
     )
+    verification_facts = extract_verification_facts(raw_text, detected_domains, matched_tokens)
 
     return {
         "resume_file": path.name,
@@ -235,6 +282,7 @@ def parse_resume(path: Path, explicit_years: float | None = None, excluded_skill
         "excluded_skills": sorted(excluded_set),
         "suggested_queries": suggested_queries[:6],
         "ats_check": ats,
+        "verification_facts": verification_facts,
     }
 
 

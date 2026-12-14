@@ -9,6 +9,7 @@ import pytest
 TOOLS_DIR = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS_DIR))
 
+from grill_me import apply_grill_answers, build_grill_plan, run_grill_me
 from job_scraper import (
     RETRYABLE_STATUSES,
     build_search_url,
@@ -16,11 +17,24 @@ from job_scraper import (
     compute_retry_delay_ms,
     extract_years_requirement,
     load_jobs_from_html_dir,
+    parse_arbeitnow_jobs,
+    parse_himalayas_jobs,
     parse_job_html,
+    parse_remoteok_jobs,
+    parse_remotive_jobs,
     parse_search_cards,
 )
 from resume_parser import MAX_DOCX_XML_BYTES, parse_resume, run_ats_checks
-from scorer_and_report import has_token, md_cell, render_outputs, safe_http_url, score_and_evaluate
+from scorer_and_report import (
+    analyze_resume_skill_upgrades,
+    build_startup_portal_links,
+    csv_cell,
+    has_token,
+    md_cell,
+    render_outputs,
+    safe_http_url,
+    score_and_evaluate,
+)
 
 
 def _make_minimal_docx(path: Path, text: str) -> None:
@@ -416,6 +430,233 @@ def test_cli_doctor_and_offline_harness_json(tmp_path: Path):
     assert manifest["counts"]["eligible"] == 1
     assert (out_dir / "dashboard.html").exists()
     assert (out_dir / "run_manifest.json").exists()
+
+
+def test_grill_me_confirm_skip_and_real_facts(tmp_path: Path):
+    cv = tmp_path / "facts.docx"
+    _make_minimal_docx(
+        cv,
+        "M.Sc Geoinformatics 2024-2026 | candidate@example.com | +91 9876543210 | Skills: Python, QGIS, TensorFlow",
+    )
+    profile = parse_resume(cv)
+    assert "2024-2026" in profile["verification_facts"]["date_ranges"]
+    assert "tensorflow" in profile["verification_facts"]["single_mention_skills"]
+
+    plan = build_grill_plan(profile, "Bengaluru", profile["suggested_queries"])
+    assert any(q["id"] == "experience_years" for q in plan["questions"])
+
+    # Option to skip directly
+    p_skip, loc_s, q_s, sum_s = run_grill_me(profile, "India", ["GIS Analyst"], skip_grill=True)
+    assert sum_s["status"] == "skipped"
+    assert loc_s == "India"
+    assert q_s == ["GIS Analyst"]
+    assert p_skip["grill_summary"]["status"] == "skipped"
+
+    # Interactive user presses 's' at prompt to skip
+    _, _, _, sum_user_skip = run_grill_me(
+        profile,
+        "India",
+        ["GIS Analyst"],
+        force_interactive=True,
+        input_fn=lambda _: "s",
+        output_fn=lambda *_: None,
+    )
+    assert sum_user_skip["status"] == "skipped"
+
+    # Interactive answers / scriptable answers update real confirmed values
+    answers = {
+        "experience_years": 2.0,
+        "excluded_skills": "tensorflow",
+        "queries": ["GIS Developer", "Python Engineer"],
+        "location": "Bengaluru",
+        "include_remote": True,
+        "dealbreakers": "sales, unpaid",
+    }
+    updated, next_loc, next_q, summary = apply_grill_answers(profile, "India", ["GIS Analyst"], answers)
+    assert summary["status"] == "confirmed"
+    assert updated["experience_years"] == 2.0
+    assert updated["is_fresher_or_junior"] is False
+    assert "tensorflow" in updated["excluded_skills"]
+    assert "tensorflow" not in updated["skills_flat"]
+    assert next_loc == "Bengaluru"
+    assert next_q == ["GIS Developer", "Python Engineer"]
+    assert updated["dealbreakers"] == ["sales", "unpaid"]
+
+
+def test_startup_sources_parsers_and_portal_links():
+    rem_json = json.dumps({
+        "jobs": [
+            {
+                "title": "Python Data Analyst",
+                "company_name": "RemoteWorld",
+                "candidate_required_location": "Worldwide",
+                "url": "https://remotive.com/jobs/1",
+                "description": "<p>0-1 year Python and SQL role.</p>",
+            },
+            {
+                "title": "Python Engineer US",
+                "company_name": "USOnly",
+                "candidate_required_location": "USA only",
+                "url": "https://remotive.com/jobs/2",
+                "description": "<p>Python role.</p>",
+            },
+        ]
+    })
+    rem_jobs = parse_remotive_jobs(rem_json, "Python Analyst", "India", True, 5)
+    assert len(rem_jobs) == 1
+    assert rem_jobs[0]["source"] == "remotive"
+    assert rem_jobs[0]["jd_min_years"] == 0
+
+    him_json = json.dumps({
+        "jobs": [{
+            "title": "Founding GIS Engineer",
+            "companyName": "GeoStartup",
+            "locationRestrictions": ["Worldwide"],
+            "applicationLink": "https://himalayas.app/jobs/geo",
+            "description": "<p>Python, PostGIS, and Docker experience.</p>",
+        }]
+    })
+    him_jobs = parse_himalayas_jobs(him_json, "GIS Engineer", "India", True, 5)
+    assert len(him_jobs) == 1
+    assert him_jobs[0]["source"] == "himalayas"
+
+    rok_json = json.dumps([
+        {"legal": "notice"},
+        {
+            "position": "Backend Python Developer",
+            "company": "DistributedCo",
+            "location": "Worldwide",
+            "apply_url": "https://remoteok.com/remote-jobs/123",
+            "description": "<p>Build FastAPI microservices with Docker.</p>",
+        },
+    ])
+    rok_jobs = parse_remoteok_jobs(rok_json, "Python Developer", "India", True, 5)
+    assert len(rok_jobs) == 1
+    assert rok_jobs[0]["source"] == "remoteok"
+
+    arb_json = json.dumps({
+        "data": [{
+            "title": "Junior Python Developer",
+            "company_name": "BerlinStart",
+            "remote": True,
+            "location": "Berlin",
+            "url": "https://www.arbeitnow.com/jobs/py",
+            "description": "<p>0-2 years Python and SQL experience.</p>",
+        }]
+    })
+    arb_jobs = parse_arbeitnow_jobs(arb_json, "Python Developer", "India", True, 5)
+    assert len(arb_jobs) == 1
+    assert arb_jobs[0]["source"] == "arbeitnow"
+
+    portals = build_startup_portal_links({"suggested_queries": ["GIS Analyst"]})
+    assert len(portals) >= 4
+    assert all(p["url"].startswith("https://") for p in portals)
+
+
+def test_skill_upgrade_advisor_csv_guard_and_eval_cli(tmp_path: Path):
+    assert csv_cell("=cmd|'/C calc'!A0") == "'=cmd|'/C calc'!A0"
+    assert csv_cell("+SUM(A1)") == "'+SUM(A1)"
+
+    profile = {
+        "resume_file": "cv.docx",
+        "experience_years": 0.5,
+        "skills_flat": ["python", "qgis"],
+        "excluded_skills": ["kubernetes"],
+        "detected_domains": {"GIS & Spatial": ["qgis"]},
+        "ats_check": {"warnings": []},
+        "suggested_queries": ["GIS Analyst"],
+    }
+    jobs = [
+        {
+            "query": "GIS Analyst",
+            "title": "GIS Analyst",
+            "company": "MapCo",
+            "location": "Bengaluru",
+            "url": "https://example.com/1",
+            "jd_verified": True,
+            "exp_note": "0-1 Yr / Fresher Confirmed",
+            "jd_min_years": 0,
+            "jd_text": "Python, QGIS, Docker, SQL, and PostgreSQL required.",
+        },
+        {
+            "query": "GIS Analyst",
+            "title": "Junior Geo Developer",
+            "company": "SpatialCo",
+            "location": "Remote",
+            "url": "https://example.com/2",
+            "jd_verified": True,
+            "exp_note": "0-1 Yr / Fresher Confirmed",
+            "jd_min_years": 0,
+            "jd_text": "Python, Docker, SQL, and Kubernetes familiarity.",
+        },
+    ]
+    upgrades = analyze_resume_skill_upgrades(profile, jobs)
+    missing_skills = {m["skill"]: m for m in upgrades["missing_skills_ranked"]}
+    assert "docker" in missing_skills
+    assert missing_skills["docker"]["demand_count"] == 2
+    assert missing_skills["kubernetes"]["was_excluded"] is True
+
+    out_dir = tmp_path / "out"
+    render_outputs(profile, score_and_evaluate(profile, jobs), out_dir)
+    assert (out_dir / "resume_suggestions.md").exists()
+    assert (out_dir / "applications.csv").exists()
+    assert "Skills &amp; Resume Upgrade Suggestions" in (out_dir / "dashboard.html").read_text(encoding="utf-8")
+
+    runner = TOOLS_DIR / "run_jobmatch.py"
+    eval_proc = subprocess.run(
+        [sys.executable, str(runner), "--eval", "--json"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert eval_proc.returncode == 0
+    eval_payload = json.loads(eval_proc.stdout)
+    assert eval_payload["status"] == "ok"
+    assert eval_payload["passed"] == eval_payload["total"]
+
+    cv = tmp_path / "eval.docx"
+    _make_minimal_docx(cv, "M.Sc GIS | user@example.com | +91 9876543210 | Skills: Python, QGIS")
+    fixtures = tmp_path / "fixtures"
+    fixtures.mkdir()
+    (fixtures / "search_1.html").write_text(
+        '<div class="base-card"><a class="base-card__full-link" href="https://example.com/j/9">a</a>'
+        '<h3 class="base-search-card__title">GIS Analyst</h3>'
+        '<h4 class="base-search-card__subtitle">GeoCorp</h4>'
+        '<span class="job-search-card__location">India</span></div>',
+        encoding="utf-8",
+    )
+    (fixtures / "job_1.html").write_text(
+        '<div class="show-more-less-html__markup">0-1 year fresher GIS Analyst with Python and Docker.</div>',
+        encoding="utf-8",
+    )
+    cli_out = tmp_path / "cli_out"
+    answers_file = tmp_path / "answers.json"
+    answers_file.write_text(json.dumps({"experience_years": 0.5, "dealbreakers": "crypto"}), encoding="utf-8")
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(runner),
+            "--resume",
+            str(cv),
+            "--from-html-dir",
+            str(fixtures),
+            "--grill-answers",
+            str(answers_file),
+            "--out-dir",
+            str(cli_out),
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0
+    cli_manifest = json.loads(proc.stdout)
+    assert cli_manifest["grill_summary"]["status"] == "confirmed"
+    assert (cli_out / "trace.jsonl").exists()
+    assert (cli_out / "grill_summary.json").exists()
+    assert (cli_out / "applications.csv").exists()
+    assert (cli_out / "resume_suggestions.md").exists()
 
 
 

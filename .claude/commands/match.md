@@ -1,27 +1,30 @@
-# /match — Universal Resume-to-Jobs Matcher & JD Verifier
+# /match — Universal Resume-to-Jobs Matcher, Grill-Me Gate & JD Verifier
 
-Run the JobMatch Engine on `$ARGUMENTS` (a resume path like `resume_drop/cv.pdf`, optional `--location`, optional `--queries`, optional `--engine auto|http|stealth|playwright`).
+Run the JobMatch Engine on `$ARGUMENTS` (a resume path like `resume_drop/cv.pdf`, optional `--location`, `--queries`, `--sources auto|linkedin|startups|all`, `--skip-grill`).
 
-## Step 1: Parse Resume & Propose Job Roles
+## Step 1: Parse Resume & Run Grill-Me Confirmation (or Skip)
 Run:
 ```bash
 python tools/resume_parser.py --resume "<RESUME_PATH>" --out output/profile.json
+python tools/grill_me.py --profile output/profile.json --plan-json
 ```
-Inspect `output/profile.json` and show the user:
-1. Summary of their inferred degrees, skills, and **detected experience level** (`Fresher / 0-1 Yr`, etc.).
-2. Any ATS/typo warnings on their resume PDF/DOCX.
-3. The **Suggested Job Roles** list (`suggested_queries`), asking: *"Will you be good with these target job types, or should we tweak them?"*
+Unless the user asked to skip (`--skip-grill`), briefly walk through the observed facts with them:
+1. Detected degrees, date ranges, and **post-degree paid experience** (`0-1 yr` fresher vs exact years).
+2. Detected skills + any `single_mention_skills` to confirm or exclude (`excluded_skills`).
+3. ATS warnings (`has_email`, `has_phone`, non-ASCII dashes).
+4. Target role titles (`suggested_queries`), location, remote startup preference (`--sources startups`/`all`), and optional dealbreakers.
+
+*(Or ask: "Confirm/adjust these values first, or say skip to scrape immediately?")*
 
 ## Step 2: Scrape & Verify Live JDs via Scrapling
-Once confirmed (or immediately if `--queries` was supplied), run:
+Once confirmed or skipped, run:
 ```bash
-python tools/job_scraper.py --profile output/profile.json --engine auto --out output/scraped_jobs.json
+python tools/job_scraper.py --profile output/profile.json --engine auto --sources auto --out output/scraped_jobs.json
 ```
-Ensure each posting's real JD text is checked with Scrapling `Selector` (not just title), closed/404 posts are dropped, and any rate-limited/blocked detail page gets an explicit `VERIFY_JD` general-description fallback rather than guessing.
+Or run the unified harness command (writing `output/run_manifest.json`, `output/trace.jsonl`, `output/resume_suggestions.md`, `output/applications.csv`, and `output/dashboard.html`):
+```bash
+python tools/run_jobmatch.py --resume "<RESUME_PATH>" --skip-grill --json
+```
 
-## Step 3: Score, Verify Eligibility ("Can Apply?") & Render Live HTML
-Run:
-```bash
-python tools/scorer_and_report.py --profile output/profile.json --jobs output/scraped_jobs.json --out-dir output/
-```
-Report the top `ELIGIBLE` matches with **Score (0-100)**, **Why You Are Good**, **Honest Gaps**, and links, and point the user to `output/dashboard.html` (or use `python tools/run_jobmatch.py --resume "<RESUME_PATH>" --json` for a single structured harness summary).
+## Step 3: Deliver Matches + Skills & Resume Upgrade Suggestions
+Share the top `ELIGIBLE` matches, `output/dashboard.html`, `output/applications.csv`, and highlight the **Skills & Resume Upgrade Suggestions** (`output/resume_suggestions.md`) showing the highest-demand JD skills missing from the resume and ATS fixes.

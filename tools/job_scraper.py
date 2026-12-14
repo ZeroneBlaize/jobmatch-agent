@@ -30,6 +30,7 @@ from urllib.parse import urlencode, urlparse, urlunparse
 RETRYABLE_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 CHALLENGE_STATUSES = frozenset({403, 429, 999})
 SUPPORTED_ENGINES = ("auto", "http", "stealth", "playwright")
+SUPPORTED_SOURCES = ("auto", "linkedin", "startups", "remotive", "remoteok", "himalayas", "arbeitnow", "all")
 _JD_SELECTORS = (
     ".show-more-less-html__markup",
     ".description__text .show-more-less-html__markup",
@@ -426,6 +427,239 @@ async def _goto_playwright_with_retries(
     return code, await page.content()
 
 
+def _remotive_location_matches(req_loc: str, target_location: str) -> bool:
+    rl = (req_loc or "").strip().lower()
+    tl = (target_location or "").strip().lower()
+    if not tl or tl in ("remote", "worldwide", "anywhere", "global"):
+        return not rl or any(w in rl for w in ("worldwide", "anywhere", "global")) or tl in rl
+    if any(w in rl for w in ("worldwide", "anywhere", "global")):
+        return True
+    if any(t in rl for t in tl.split() if len(t) > 2):
+        return True
+    if tl == "india" and any(w in rl for w in ("asia", "apac", "ist")):
+        return True
+    return False
+
+
+def _build_verified_api_job(
+    source: str,
+    query: str,
+    title: str,
+    company: str,
+    location_label: str,
+    posted: str,
+    url: str,
+    desc_html: str,
+    fallback_tags: list | str,
+    is_entry: bool,
+    seen: set[tuple[str, str]],
+) -> dict | None:
+    """Shared JD-verification builder for startup/remote JSON job APIs."""
+    clean_href = clean_url(url)
+    title_c = " ".join(str(title or "").split())
+    company_c = " ".join(str(company or "").split())
+    if not title_c or not company_c or not clean_href:
+        return None
+
+    body_txt, _ = parse_job_html(desc_html)
+    tags_str = " ".join(str(t) for t in fallback_tags) if isinstance(fallback_tags, list) else str(fallback_tags or "")
+    jd_text = body_txt or tags_str
+    query_tokens = [w for w in query.lower().split() if len(w) > 2]
+    combo = f"{title_c} {tags_str} {jd_text}".lower()
+    if query_tokens and not any(tok in combo for tok in query_tokens):
+        return None
+
+    key = (title_c.lower(), company_c.lower())
+    if key in seen:
+        return None
+    seen.add(key)
+
+    if jd_text.strip():
+        req_note, min_yr, max_yr = extract_years_requirement(f"{title_c}\n{jd_text}")
+        jd_verified = True
+    else:
+        req_note = "General role profile (JD description empty)"
+        min_yr, max_yr = None, None
+        jd_verified = False
+
+    return {
+        "query": query,
+        "source": source,
+        "title": title_c,
+        "company": company_c,
+        "location": location_label,
+        "posted": str(posted or "Recent")[:10],
+        "url": clean_href,
+        "entry_filter_used": is_entry,
+        "jd_verified": jd_verified,
+        "exp_note": req_note,
+        "jd_min_years": min_yr,
+        "jd_max_years": max_yr,
+        "jd_text": jd_text[:4000],
+    }
+
+
+def parse_remotive_jobs(
+    raw_json: str,
+    query: str,
+    target_location: str,
+    is_entry: bool,
+    max_per_query: int = 8,
+    seen: set[tuple[str, str]] | None = None,
+) -> list[dict]:
+    """Parse Remotive public remote-jobs API payload with Scrapling HTML JD cleanup."""
+    if not raw_json or not raw_json.strip():
+        return []
+    payload = json.loads(raw_json)
+    items = payload.get("jobs", []) if isinstance(payload, dict) else []
+    local_seen = seen if seen is not None else set()
+    results: list[dict] = []
+
+    for item in items:
+        if len(results) >= max_per_query:
+            break
+        req_loc = " ".join(str(item.get("candidate_required_location") or "Worldwide").split())
+        if not _remotive_location_matches(req_loc, target_location):
+            continue
+        rec = _build_verified_api_job(
+            source="remotive",
+            query=query,
+            title=str(item.get("title") or ""),
+            company=str(item.get("company_name") or ""),
+            location_label=f"Remote ({req_loc})",
+            posted=str(item.get("publication_date") or "Recent"),
+            url=str(item.get("url") or ""),
+            desc_html=str(item.get("description") or ""),
+            fallback_tags=item.get("tags") or [],
+            is_entry=is_entry,
+            seen=local_seen,
+        )
+        if rec is not None:
+            results.append(rec)
+    return results
+
+
+def parse_himalayas_jobs(
+    raw_json: str,
+    query: str,
+    target_location: str,
+    is_entry: bool,
+    max_per_query: int = 8,
+    seen: set[tuple[str, str]] | None = None,
+) -> list[dict]:
+    """Parse Himalayas startup/remote jobs JSON API payload."""
+    if not raw_json or not raw_json.strip():
+        return []
+    payload = json.loads(raw_json)
+    items = payload.get("jobs", []) if isinstance(payload, dict) else []
+    local_seen = seen if seen is not None else set()
+    results: list[dict] = []
+
+    for item in items:
+        if len(results) >= max_per_query:
+            break
+        loc_list = item.get("locationRestrictions") or []
+        req_loc = ", ".join(str(x) for x in loc_list) if loc_list else "Worldwide"
+        if not _remotive_location_matches(req_loc, target_location):
+            continue
+        rec = _build_verified_api_job(
+            source="himalayas",
+            query=query,
+            title=str(item.get("title") or ""),
+            company=str(item.get("companyName") or ""),
+            location_label=f"Remote ({req_loc})",
+            posted=str(item.get("pubDate") or "Recent"),
+            url=str(item.get("applicationLink") or item.get("guid") or ""),
+            desc_html=str(item.get("description") or item.get("excerpt") or ""),
+            fallback_tags=item.get("categories") or [],
+            is_entry=is_entry,
+            seen=local_seen,
+        )
+        if rec is not None:
+            results.append(rec)
+    return results
+
+
+def parse_remoteok_jobs(
+    raw_json: str,
+    query: str,
+    target_location: str,
+    is_entry: bool,
+    max_per_query: int = 8,
+    seen: set[tuple[str, str]] | None = None,
+) -> list[dict]:
+    """Parse Remote OK public JSON feed."""
+    if not raw_json or not raw_json.strip():
+        return []
+    payload = json.loads(raw_json)
+    items = [x for x in payload if isinstance(x, dict) and x.get("position")] if isinstance(payload, list) else []
+    local_seen = seen if seen is not None else set()
+    results: list[dict] = []
+
+    for item in items:
+        if len(results) >= max_per_query:
+            break
+        req_loc = " ".join(str(item.get("location") or "Worldwide").split())
+        if not _remotive_location_matches(req_loc, target_location):
+            continue
+        rec = _build_verified_api_job(
+            source="remoteok",
+            query=query,
+            title=str(item.get("position") or ""),
+            company=str(item.get("company") or ""),
+            location_label=f"Remote ({req_loc})",
+            posted=str(item.get("date") or "Recent"),
+            url=str(item.get("apply_url") or item.get("url") or ""),
+            desc_html=str(item.get("description") or ""),
+            fallback_tags=item.get("tags") or [],
+            is_entry=is_entry,
+            seen=local_seen,
+        )
+        if rec is not None:
+            results.append(rec)
+    return results
+
+
+def parse_arbeitnow_jobs(
+    raw_json: str,
+    query: str,
+    target_location: str,
+    is_entry: bool,
+    max_per_query: int = 8,
+    seen: set[tuple[str, str]] | None = None,
+) -> list[dict]:
+    """Parse Arbeitnow open startup/ATS JSON job board API."""
+    if not raw_json or not raw_json.strip():
+        return []
+    payload = json.loads(raw_json)
+    items = payload.get("data", []) if isinstance(payload, dict) else []
+    local_seen = seen if seen is not None else set()
+    results: list[dict] = []
+
+    for item in items:
+        if len(results) >= max_per_query:
+            break
+        req_loc = "Worldwide" if item.get("remote") else str(item.get("location") or "")
+        if not _remotive_location_matches(req_loc, target_location):
+            continue
+        rec = _build_verified_api_job(
+            source="arbeitnow",
+            query=query,
+            title=str(item.get("title") or ""),
+            company=str(item.get("company_name") or ""),
+            location_label=("Remote / " if item.get("remote") else "") + str(item.get("location") or "Remote"),
+            posted=str(item.get("created_at") or "Recent"),
+            url=str(item.get("url") or ""),
+            desc_html=str(item.get("description") or ""),
+            fallback_tags=item.get("tags") or [],
+            is_entry=is_entry,
+            seen=local_seen,
+        )
+        if rec is not None:
+            results.append(rec)
+    return results
+
+
 def load_jobs_from_html_dir(
     html_dir: Path,
     profile: dict,
@@ -481,16 +715,22 @@ async def scrape_and_verify(
     delay_ms: int = 2200,
     max_retries: int = 2,
     engine: str = "auto",
+    sources: str = "auto",
 ) -> list[dict]:
     """Scrape live openings and inspect real JDs using Scrapling (with automatic stealth escalation)."""
     if engine not in SUPPORTED_ENGINES:
         raise ValueError(f"Unsupported engine '{engine}'. Choose from: {', '.join(SUPPORTED_ENGINES)}")
+    if sources not in SUPPORTED_SOURCES:
+        raise ValueError(f"Unsupported sources '{sources}'. Choose from: {', '.join(SUPPORTED_SOURCES)}")
 
     max_per_query = max(1, int(max_per_query))
     delay_ms = max(0, int(delay_ms))
     max_retries = max(0, int(max_retries))
     deduped_queries = list(dict.fromkeys(q.strip() for q in queries if q.strip()))
     is_entry = profile.get("is_fresher_or_junior", True)
+    include_remote = bool(profile.get("include_remote")) or any(
+        k in location.lower() for k in ("remote", "worldwide", "anywhere")
+    )
     candidates: list[dict] = []
     seen: set[tuple[str, str]] = set()
     verified_results: list[dict] = []
@@ -599,37 +839,88 @@ async def scrape_and_verify(
 
                 batch: list[dict] = []
                 code = 0
-                if engine in ("auto", "http"):
-                    for guest_mode in (False, True):
-                        code, raw_html, err = await _fetch_http_with_retries(
-                            http_session,
-                            build_search_url(q, location, is_entry, guest_api=guest_mode),
-                            max_retries=max_retries,
-                        )
-                        if code == 200 and raw_html:
-                            batch = parse_search_cards(raw_html, q, location, is_entry, max_per_query, seen)
-                        if batch or code in CHALLENGE_STATUSES:
-                            break
-                    if err and not batch:
-                        print(f"[Scrape WARN] HTTP fetch '{q}': {err}")
+                err: str | None = None
+                if sources in ("auto", "linkedin", "all"):
+                    if engine in ("auto", "http"):
+                        for guest_mode in (False, True):
+                            code, raw_html, err = await _fetch_http_with_retries(
+                                http_session,
+                                build_search_url(q, location, is_entry, guest_api=guest_mode),
+                                max_retries=max_retries,
+                            )
+                            if code == 200 and raw_html:
+                                batch = parse_search_cards(raw_html, q, location, is_entry, max_per_query, seen)
+                            if batch or code in CHALLENGE_STATUSES:
+                                break
+                        if err and not batch:
+                            print(f"[Scrape WARN] HTTP fetch '{q}': {err}")
 
-                if not batch and engine in ("auto", "stealth"):
-                    st = await _ensure_stealth()
-                    if st is not None:
-                        s_code, s_html, s_err = await _fetch_stealth_once(
-                            st,
-                            build_search_url(q, location, is_entry, guest_api=False),
-                            wait_selector=".base-card",
-                        )
-                        if s_code:
-                            code = s_code
-                        if s_html:
-                            batch = parse_search_cards(s_html, q, location, is_entry, max_per_query, seen)
-                        if s_err:
-                            print(f"[Scrape ERR (stealth)] '{q}': {s_err}")
+                    if not batch and engine in ("auto", "stealth"):
+                        st = await _ensure_stealth()
+                        if st is not None:
+                            s_code, s_html, s_err = await _fetch_stealth_once(
+                                st,
+                                build_search_url(q, location, is_entry, guest_api=False),
+                                wait_selector=".base-card",
+                            )
+                            if s_code:
+                                code = s_code
+                            if s_html:
+                                batch = parse_search_cards(s_html, q, location, is_entry, max_per_query, seen)
+                            if s_err:
+                                print(f"[Scrape ERR (stealth)] '{q}': {s_err}")
 
-                candidates.extend(batch)
-                print(f"[Scrape HTTP {code} (scrapling-{engine})] '{q}': +{len(batch)} postings")
+                    candidates.extend(batch)
+                    print(f"[Scrape HTTP {code} (scrapling-{engine})] '{q}': +{len(batch)} postings")
+
+                startup_targets: list[tuple[str, str, object]] = []
+                active_startup_set = set()
+                if sources in ("startups", "all"):
+                    active_startup_set.update(("remotive", "himalayas", "remoteok", "arbeitnow"))
+                elif sources in ("remotive", "remoteok", "himalayas", "arbeitnow"):
+                    active_startup_set.add(sources)
+                elif sources == "auto" and (include_remote or not batch):
+                    active_startup_set.update(("remotive", "himalayas", "remoteok"))
+
+                if "remotive" in active_startup_set:
+                    startup_targets.append((
+                        "remotive",
+                        f"https://remotive.com/api/remote-jobs?{urlencode({'search': q, 'limit': max_per_query * 2})}",
+                        parse_remotive_jobs,
+                    ))
+                if "himalayas" in active_startup_set:
+                    startup_targets.append((
+                        "himalayas",
+                        f"https://himalayas.app/jobs/api/search?{urlencode({'q': q, 'limit': max_per_query * 2})}",
+                        parse_himalayas_jobs,
+                    ))
+                if "remoteok" in active_startup_set:
+                    tag = re.sub(r"[^a-z0-9]+", "-", q.lower()).strip("-")
+                    startup_targets.append((
+                        "remoteok",
+                        f"https://remoteok.com/api?{urlencode({'tag': tag})}",
+                        parse_remoteok_jobs,
+                    ))
+                if "arbeitnow" in active_startup_set and idx == 0:
+                    startup_targets.append((
+                        "arbeitnow",
+                        "https://www.arbeitnow.com/api/job-board-api?page=1",
+                        parse_arbeitnow_jobs,
+                    ))
+
+                for src_name, src_url, parser_fn in startup_targets:
+                    r_code, r_body, _ = await _fetch_http_with_retries(
+                        http_session,
+                        src_url,
+                        max_retries=max_retries,
+                    )
+                    if r_code == 200 and r_body:
+                        try:
+                            src_jobs = parser_fn(r_body, q, location, is_entry, max_per_query, seen)
+                            verified_results.extend(src_jobs)
+                            print(f"[Scrape HTTP {r_code} ({src_name})] '{q}': +{len(src_jobs)} verified startup/remote postings")
+                        except Exception as exc:
+                            print(f"[Scrape WARN] {src_name} parse '{q}': {exc}")
 
             print(f"\n[*] Verifying actual Job Descriptions for {len(candidates)} candidates...")
             for j_idx, job in enumerate(candidates):
@@ -696,6 +987,7 @@ def main():
     ap.add_argument("--delay-ms", type=int, default=2200, help="Polite delay between page fetches (ms)")
     ap.add_argument("--max-retries", type=int, default=2, help="Max retries on 429/5xx responses")
     ap.add_argument("--engine", choices=SUPPORTED_ENGINES, default="auto", help="Scraper engine (default: auto)")
+    ap.add_argument("--sources", choices=SUPPORTED_SOURCES, default="auto", help="Job sources (default: auto)")
     ap.add_argument("--from-html-dir", type=Path, default=None, help="Load offline HTML fixtures for harness tests")
     ap.add_argument("--insecure", action="store_true", help="Disable TLS cert check (corporate proxies only)")
     ap.add_argument("--out", type=Path, default=Path("output/scraped_jobs.json"))
@@ -725,6 +1017,7 @@ def main():
                 delay_ms=args.delay_ms,
                 max_retries=args.max_retries,
                 engine=args.engine,
+                sources=args.sources,
             )
         )
     args.out.parent.mkdir(parents=True, exist_ok=True)

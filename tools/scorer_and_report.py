@@ -1,18 +1,30 @@
 #!/usr/bin/env python3
 """
-Experience Gatekeeper, Fit Scorer, 'Why You Are Good' Explainer, and Live HTML Dashboard Generator.
+Experience Gatekeeper, Fit Scorer, Skills & Resume Upgrade Advisor,
+Interactive HTML Dashboard (with local Application Tracker), and CSV/Markdown Exporter.
 """
 
 import argparse
+import csv
 import html
 import json
 import re
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import quote_plus, urlparse
 
 SENIOR_TITLE_RE = re.compile(
     r"\b(?:senior|sr\.?|lead|principal|manager|director|architect|staff|vp)\b",
     re.IGNORECASE,
+)
+
+INDUSTRY_SKILL_WATCH = (
+    "python", "sql", "postgresql", "postgis", "docker", "kubernetes",
+    "aws", "azure", "gcp", "terraform", "linux", "git", "ci/cd",
+    "fastapi", "django", "flask", "react", "typescript", "node",
+    "spark", "airflow", "power bi", "tableau", "excel", "r",
+    "pytorch", "tensorflow", "scikit-learn", "llm", "nlp",
+    "qgis", "arcgis", "gdal", "rasterio", "geopandas",
+    "google earth engine", "lidar", "sar", "hec-ras", "xarray", "netcdf", "autocad",
 )
 
 
@@ -37,10 +49,141 @@ def md_cell(val: object) -> str:
     return text.replace("|", "\\|").replace("[", "\\[").replace("]", "\\]")
 
 
+def csv_cell(val: object) -> str:
+    """Neutralize spreadsheet formula injection (=, +, -, @, tab, CR) cleanly."""
+    text = " ".join(str(val or "").split())
+    if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + text
+    return text
+
+
+def build_startup_portal_links(profile: dict) -> list[dict]:
+    """Generate safe, pre-filtered links for top-ranked startup & FMHY career portals."""
+    queries = profile.get("suggested_queries") or []
+    lead_q = str(queries[0] if queries else "software engineer").strip()
+    enc = quote_plus(lead_q)
+    return [
+        {
+            "name": "Wellfound (AngelList)",
+            "focus": "Seed to unicorn startups, upfront equity & salary",
+            "url": safe_http_url(f"https://wellfound.com/jobs?query={enc}"),
+        },
+        {
+            "name": "YC Work at a Startup",
+            "focus": "Y Combinator backed early-stage startups",
+            "url": safe_http_url(f"https://www.workatastartup.com/jobs?query={enc}"),
+        },
+        {
+            "name": "Himalayas",
+            "focus": "Curated remote startups & public tech stacks",
+            "url": safe_http_url(f"https://himalayas.app/jobs?q={enc}"),
+        },
+        {
+            "name": "HiringCafe",
+            "focus": "Direct ATS company career pages (FMHY pick)",
+            "url": safe_http_url("https://hiring.cafe/"),
+        },
+    ]
+
+
+def analyze_resume_skill_upgrades(profile: dict, jobs: list[dict]) -> dict:
+    """Analyze verified JDs and candidate skills to produce grounded resume & skill recommendations."""
+    cand_skills = {s.lower() for s in profile.get("skills_flat", [])}
+    excluded = {e.lower() for e in profile.get("excluded_skills", [])}
+    domains = list(profile.get("detected_domains", {}).keys())
+
+    verified_pool = [j for j in jobs if j.get("jd_verified")]
+    analysis_pool = verified_pool if verified_pool else list(jobs)
+    total_jds = len(analysis_pool)
+
+    missing_counts: dict[str, dict] = {}
+    matched_counts: dict[str, int] = {}
+
+    for j in analysis_pool:
+        combo = f"{j.get('title', '')} {j.get('jd_text', '')}".lower()
+        title = str(j.get("title") or "Role")
+        for skill in INDUSTRY_SKILL_WATCH:
+            if not has_token(combo, skill):
+                continue
+            if skill in cand_skills:
+                matched_counts[skill] = matched_counts.get(skill, 0) + 1
+            else:
+                entry = missing_counts.setdefault(
+                    skill,
+                    {"count": 0, "roles": []},
+                )
+                entry["count"] += 1
+                if title not in entry["roles"] and len(entry["roles"]) < 3:
+                    entry["roles"].append(title)
+
+    missing_ranked = []
+    for skill, info in sorted(missing_counts.items(), key=lambda kv: (-kv[1]["count"], kv[0])):
+        cnt = info["count"]
+        pct = round((cnt / total_jds) * 100) if total_jds else 0
+        was_excluded = skill in excluded
+        priority = "High" if (cnt >= 2 or pct >= 40) else "Medium"
+        if was_excluded:
+            advice = (
+                f"Appeared in {cnt}/{total_jds} JDs, currently marked excluded by you. "
+                "Keep excluded unless you build hands-on project proof first."
+            )
+        else:
+            advice = (
+                f"Requested in {cnt}/{total_jds} JDs ({pct}%). "
+                f"If you used {skill} in coursework or projects, add explicit evidence bullets; "
+                f"otherwise build a focused 1-weekend sample before applying."
+            )
+        missing_ranked.append({
+            "skill": skill,
+            "demand_count": cnt,
+            "total_jds": total_jds,
+            "demand_pct": pct,
+            "priority": priority,
+            "was_excluded": was_excluded,
+            "sample_roles": info["roles"],
+            "advice": advice,
+        })
+
+    top_matched = [
+        {"skill": skill, "matched_jds": cnt, "total_jds": total_jds}
+        for skill, cnt in sorted(matched_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:8]
+    ]
+
+    ats_fixes = list(profile.get("ats_check", {}).get("warnings", []))
+    framing_tips: list[str] = []
+    if top_matched:
+        strong_names = ", ".join(m["skill"] for m in top_matched[:4])
+        framing_tips.append(
+            f"Lead your top summary/skills block with {strong_names} — they matched the most verified JDs."
+        )
+    if missing_ranked:
+        top_gaps = ", ".join(m["skill"] for m in missing_ranked[:3] if not m["was_excluded"])
+        if top_gaps:
+            framing_tips.append(
+                f"Top concrete skill gaps across target JDs: {top_gaps}. Add honest project lines only where true, or treat them as your next learning sprint."
+            )
+    if domains:
+        framing_tips.append(
+            f"Anchor experience bullets in measurable outcomes (dataset size, accuracy, speedup, or tool stack) aligned with {', '.join(domains[:3])}."
+        )
+    if not ats_fixes:
+        framing_tips.append("ATS text check passed cleanly (contact text extracted and no non-ASCII date dashes).")
+
+    return {
+        "analyzed_jds": total_jds,
+        "using_verified_jds": bool(verified_pool),
+        "top_matched_skills": top_matched,
+        "missing_skills_ranked": missing_ranked[:10],
+        "ats_fixes": ats_fixes,
+        "bullet_framing_tips": framing_tips,
+    }
+
+
 def score_and_evaluate(profile: dict, jobs: list[dict]) -> list[dict]:
     cand_years = float(profile.get("experience_years", 0.5))
     cand_skills = [s.lower() for s in profile.get("skills_flat", [])]
     excluded = [e.lower() for e in profile.get("excluded_skills", [])]
+    dealbreakers = [d.lower() for d in profile.get("dealbreakers", [])]
     cand_domains = [d.lower() for d in profile.get("detected_domains", {}).keys()]
 
     evaluated = []
@@ -51,7 +194,7 @@ def score_and_evaluate(profile: dict, jobs: list[dict]) -> list[dict]:
         jd_verified = bool(j.get("jd_verified", False))
         min_yr = j.get("jd_min_years")
 
-        # 1. Experience Gate ("Can You Apply?")
+        # 1. Experience Gate & Dealbreaker Check ("Can You Apply?")
         has_senior_title = bool(SENIOR_TITLE_RE.search(title_l))
         title_yr_match = re.search(
             r"\b(\d{1,2})\s*(?:-|to|\+)?\s*\d{0,2}\s*\+?\s*(?:years?|yrs?)\b",
@@ -60,7 +203,15 @@ def score_and_evaluate(profile: dict, jobs: list[dict]) -> list[dict]:
         if min_yr is None and title_yr_match:
             min_yr = int(title_yr_match.group(1))
 
-        if has_senior_title:
+        hit_dealbreakers = [
+            d for d in dealbreakers
+            if has_token(f"{title_l} {str(j.get('company', '')).lower()}", d)
+        ]
+
+        if hit_dealbreakers:
+            can_apply = "STRETCH"
+            apply_reason = f"Matches dealbreaker filter: {', '.join(hit_dealbreakers)}"
+        elif has_senior_title:
             can_apply = "STRETCH"
             apply_reason = "Title indicates Senior/Lead/Manager level"
         elif min_yr is not None and min_yr > cand_years + 1.0:
@@ -87,12 +238,8 @@ def score_and_evaluate(profile: dict, jobs: list[dict]) -> list[dict]:
             ]
 
         hit_excluded = [e for e in excluded if has_token(combo_l, e)]
-        common_tech_watch = [
-            "sql", "python", "aws", "azure", "docker", "kubernetes",
-            "react", "java", "arcgis", "qgis", "pytorch", "tensorflow",
-        ]
         missing_in_jd = [
-            t for t in common_tech_watch
+            t for t in INDUSTRY_SKILL_WATCH
             if has_token(jd_l, t) and t not in cand_skills
         ]
 
@@ -113,6 +260,8 @@ def score_and_evaluate(profile: dict, jobs: list[dict]) -> list[dict]:
         loc_score = 85
 
         overall = round(0.40 * skill_score + 0.30 * exp_score + 0.20 * domain_score + 0.10 * loc_score)
+        if hit_dealbreakers:
+            overall = min(overall, 35)
 
         why_good = []
         if matched_skills:
@@ -125,7 +274,9 @@ def score_and_evaluate(profile: dict, jobs: list[dict]) -> list[dict]:
             why_good.append("Matched via general role profile (JD body rate-limited)")
 
         gaps = []
-        if can_apply == "STRETCH":
+        if hit_dealbreakers:
+            gaps.append(f"Flagged by your Grill-Me dealbreaker: {', '.join(hit_dealbreakers)}")
+        if can_apply == "STRETCH" and not hit_dealbreakers:
             gaps.append(f"Experience mismatch: {apply_reason}")
         if hit_excluded:
             gaps.append(f"Requires excluded skills: {', '.join(hit_excluded)}")
@@ -143,6 +294,7 @@ def score_and_evaluate(profile: dict, jobs: list[dict]) -> list[dict]:
             "can_apply": can_apply,
             "apply_reason": apply_reason,
             "matched_skills": matched_skills,
+            "missing_skills": missing_in_jd[:8],
             "why_good": why_good,
             "gaps": gaps,
         })
@@ -152,7 +304,8 @@ def score_and_evaluate(profile: dict, jobs: list[dict]) -> list[dict]:
     return evaluated
 
 
-def render_outputs(profile: dict, ranked: list[dict], out_dir: Path) -> None:
+def render_outputs(profile: dict, ranked: list[dict], out_dir: Path) -> dict:
+    """Render ranked JSON, Markdown, CSV tracker, Resume Upgrade Suggestions, and interactive HTML dashboard."""
     out_dir.mkdir(parents=True, exist_ok=True)
     sanitized_ranked = [{**r, "url": safe_http_url(r.get("url", ""))} for r in ranked]
     (out_dir / "ranked_jobs.json").write_text(
@@ -160,6 +313,7 @@ def render_outputs(profile: dict, ranked: list[dict], out_dir: Path) -> None:
         encoding="utf-8",
     )
 
+    skill_upgrades = analyze_resume_skill_upgrades(profile, sanitized_ranked)
     eligible_cnt = sum(1 for r in sanitized_ranked if r["can_apply"] == "ELIGIBLE")
     verify_cnt = sum(1 for r in sanitized_ranked if r["can_apply"] == "VERIFY_JD")
     stretch_cnt = sum(1 for r in sanitized_ranked if r["can_apply"] == "STRETCH")
@@ -167,6 +321,61 @@ def render_outputs(profile: dict, ranked: list[dict], out_dir: Path) -> None:
     resume_name = Path(profile["resume_file"]).name
     domains_str = ", ".join(profile.get("detected_domains", {}).keys())
 
+    # 1. CSV Application Tracker Export (formula-injection safe)
+    csv_path = out_dir / "applications.csv"
+    with csv_path.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(["Score", "Can Apply", "Source", "Role", "Company", "Location", "Matched Skills", "Gaps", "Apply URL", "Status"])
+        for r in sanitized_ranked:
+            writer.writerow([
+                r["score"],
+                csv_cell(r["can_apply"]),
+                csv_cell(r.get("source", "linkedin")),
+                csv_cell(r["title"]),
+                csv_cell(r["company"]),
+                csv_cell(r["location"]),
+                csv_cell(", ".join(r.get("matched_skills", [])[:6])),
+                csv_cell("; ".join(r.get("gaps", [])[:2])),
+                csv_cell(r["url"]),
+                "Saved",
+            ])
+
+    # 2. Standalone Resume & Skill Suggestions Report
+    sug_lines = [
+        "# Skills & Resume Upgrade Suggestions",
+        "",
+        f"- **Resume:** `{md_cell(resume_name)}` ({profile['experience_years']} yrs)",
+        f"- **JDs Analyzed:** {skill_upgrades['analyzed_jds']}",
+        "",
+        "## Strongest Overlapping Skills (Keep Near Top)",
+    ]
+    if skill_upgrades["top_matched_skills"]:
+        for m in skill_upgrades["top_matched_skills"]:
+            sug_lines.append(f"- **{md_cell(m['skill'])}**: matched in {m['matched_jds']}/{m['total_jds']} analyzed JDs")
+    else:
+        sug_lines.append("- Add explicit skill keywords from your target roles where you have real experience.")
+
+    sug_lines.extend(["", "## Missing In-Demand Skills Across Target JDs"])
+    if skill_upgrades["missing_skills_ranked"]:
+        sug_lines.append("| Priority | Skill | Demand | Sample Roles | Honest Action |")
+        sug_lines.append("| :--- | :--- | :--- | :--- | :--- |")
+        for m in skill_upgrades["missing_skills_ranked"]:
+            roles_txt = ", ".join(m["sample_roles"])
+            sug_lines.append(
+                f"| `{m['priority']}` | **{md_cell(m['skill'])}** | {m['demand_count']}/{m['total_jds']} ({m['demand_pct']}%) | "
+                f"{md_cell(roles_txt)} | {md_cell(m['advice'])} |"
+            )
+    else:
+        sug_lines.append("- No major missing catalog skills across the analyzed JDs.")
+
+    sug_lines.extend(["", "## Resume Framing & ATS Fixes"])
+    for fix in skill_upgrades["ats_fixes"]:
+        sug_lines.append(f"- **ATS Fix:** {md_cell(fix)}")
+    for tip in skill_upgrades["bullet_framing_tips"]:
+        sug_lines.append(f"- {md_cell(tip)}")
+    (out_dir / "resume_suggestions.md").write_text("\n".join(sug_lines), encoding="utf-8")
+
+    # 3. Ranked Markdown Report
     md_lines = [
         "# JobMatch Engine - Ranked & Verified Results",
         "",
@@ -185,9 +394,21 @@ def render_outputs(profile: dict, ranked: list[dict], out_dir: Path) -> None:
             f"| **{r['score']}** | `{md_cell(r['can_apply'])}` | {md_cell(r['title'])} | "
             f"{md_cell(r['company'])} | {md_cell(r['location'])} | {md_cell(why_str)} | {link_md} |"
         )
+    md_lines.extend(["", "## Skills & Resume Suggestions", ""])
+    if skill_upgrades["missing_skills_ranked"]:
+        for m in skill_upgrades["missing_skills_ranked"][:6]:
+            md_lines.append(
+                f"- **[{m['priority']}] {md_cell(m['skill'])}** ({m['demand_count']}/{m['total_jds']} JDs): {md_cell(m['advice'])}"
+            )
+    for tip in skill_upgrades["bullet_framing_tips"]:
+        md_lines.append(f"- {md_cell(tip)}")
+    portal_links = build_startup_portal_links(profile)
+    md_lines.extend(["", "## Top Startup Portals (Direct Search)", ""])
+    for portal in portal_links:
+        md_lines.append(f"- [{md_cell(portal['name'])}]({portal['url']}) — {md_cell(portal['focus'])}")
     (out_dir / "ranked_jobs.md").write_text("\n".join(md_lines), encoding="utf-8")
 
-    # Escape JSON safely for inline <script> context (no </script>, <!--, or U+2028/U+2029)
+    # 4. Interactive HTML Dashboard (XSS-safe + Skills Upgrade Panel + Local Tracker)
     jobs_json = (
         json.dumps(sanitized_ranked, ensure_ascii=True)
         .replace("<", "\\u003c")
@@ -201,6 +422,24 @@ def render_outputs(profile: dict, ranked: list[dict], out_dir: Path) -> None:
         + "</ul></div>"
         if ats_warns else ""
     )
+
+    missing_items_html = "".join(
+        f"<li><span class='b {'b-bad' if m['priority'] == 'High' else 'b-warn'}'>{html.escape(m['priority'], quote=True)}</span> "
+        f"<b>{html.escape(m['skill'], quote=True)}</b> ({m['demand_count']}/{m['total_jds']} JDs) &mdash; "
+        f"<span style='color:var(--muted)'>{html.escape(m['advice'], quote=True)}</span></li>"
+        for m in skill_upgrades["missing_skills_ranked"][:8]
+    ) or "<li>No frequent missing skills detected across the analyzed job descriptions.</li>"
+
+    tips_html = "".join(
+        f"<li>{html.escape(tip, quote=True)}</li>"
+        for tip in skill_upgrades["bullet_framing_tips"]
+    )
+    portals_html = "".join(
+        f"<a class='portal-chip' href='{html.escape(p['url'], quote=True)}' target='_blank' rel='noopener noreferrer'>"
+        f"<b>{html.escape(p['name'], quote=True)}</b><br><small style='color:var(--muted)'>{html.escape(p['focus'], quote=True)}</small></a>"
+        for p in portal_links
+    )
+
     esc_resume = html.escape(resume_name, quote=True)
     esc_exp = html.escape(str(profile.get("experience_years", "")), quote=True)
     esc_skills = html.escape(", ".join(profile.get("skills_flat", [])[:10]), quote=True)
@@ -242,6 +481,12 @@ def render_outputs(profile: dict, ranked: list[dict], out_dir: Path) -> None:
   .b-warn {{ background:var(--warn-bg); color:var(--warn); }}
   .b-bad {{ background:var(--bad-bg); color:var(--bad); }}
   .empty {{ text-align:center; padding:28px 12px; color:var(--muted); }}
+  .sug-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:16px; }}
+  .sug-grid ul {{ margin:8px 0 0; padding-left:18px; }}
+  .sug-grid li {{ margin-bottom:6px; font-size:0.88rem; }}
+  .portals-row {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:10px; margin-top:8px; }}
+  .portal-chip {{ display:block; padding:10px 12px; border:1px solid var(--border); border-radius:8px; background:var(--bg); color:var(--text); text-decoration:none; }}
+  .portal-chip:hover {{ border-color:var(--accent); text-decoration:none; }}
   a {{ color:var(--accent); font-weight:600; text-decoration:none; }}
   a:hover {{ text-decoration:underline; }}
 </style>
@@ -266,6 +511,24 @@ def render_outputs(profile: dict, ranked: list[dict], out_dir: Path) -> None:
   </div>
 
   <div class="card">
+    <h2 style="margin:0 0 8px;font-size:1.1rem;">Skills &amp; Resume Upgrade Suggestions</h2>
+    <div class="sug-grid">
+      <div>
+        <b style="font-size:0.9rem;">In-Demand Skills Missing From Resume</b>
+        <ul>{missing_items_html}</ul>
+      </div>
+      <div>
+        <b style="font-size:0.9rem;">Resume Framing &amp; Next-Step Coaching</b>
+        <ul>{tips_html}</ul>
+      </div>
+    </div>
+    <div style="margin-top:14px;">
+      <b style="font-size:0.9rem;">Top Startup Boards (Pre-Filtered Direct Search)</b>
+      <div class="portals-row">{portals_html}</div>
+    </div>
+  </div>
+
+  <div class="card">
     <div class="filters">
       <input type="search" id="q" placeholder="Filter by title, company, skill, or reason..." oninput="render()">
       <select id="gate" onchange="render()">
@@ -275,13 +538,23 @@ def render_outputs(profile: dict, ranked: list[dict], out_dir: Path) -> None:
       </select>
     </div>
     <table>
-      <thead><tr><th>Score</th><th>Can Apply?</th><th>Role &amp; Company</th><th>JD Status</th><th>Why You Are Good &amp; Gaps</th><th>Link</th></tr></thead>
+      <thead><tr><th>Score</th><th>Can Apply?</th><th>Role &amp; Company</th><th>JD Status</th><th>Why You Are Good &amp; Gaps</th><th>Link &amp; Track</th></tr></thead>
       <tbody id="tb"></tbody>
     </table>
   </div>
 </div>
 <script>
 const JOBS = {jobs_json};
+const TRACK_KEY = 'jobmatch_tracker_v1';
+function loadTrack() {{
+  try {{ return JSON.parse(localStorage.getItem(TRACK_KEY) || '{{}}'); }} catch {{ return {{}}; }}
+}}
+function setTrack(url, status) {{
+  const map = loadTrack();
+  map[url] = status;
+  try {{ localStorage.setItem(TRACK_KEY, JSON.stringify(map)); }} catch {{}}
+  render();
+}}
 function esc(s) {{ return String(s ?? '').replace(/[&<>"']/g, m => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[m])); }}
 function safeUrl(u) {{
   try {{
@@ -301,6 +574,7 @@ function jobSearchHaystack(j) {{
 function render() {{
   const q = document.getElementById('q').value.trim().toLowerCase();
   const g = document.getElementById('gate').value;
+  const track = loadTrack();
   const rows = JOBS.filter(j => {{
     if (g === 'can_or_verify' && j.can_apply === 'STRETCH') return false;
     if (g === 'ELIGIBLE' && j.can_apply !== 'ELIGIBLE') return false;
@@ -315,13 +589,19 @@ function render() {{
     const badge = j.can_apply === 'ELIGIBLE' ? 'b-good' : (j.can_apply === 'VERIFY_JD' ? 'b-warn' : 'b-bad');
     const jdTag = j.jd_verified ? '<span class="b b-good">JD Verified</span>' : '<span class="b b-warn">General Fallback</span>';
     const href = safeUrl(j.url);
+    const curState = track[href] || 'Saved';
     return `<tr>
       <td><b>${{Number(j.score) || 0}}</b></td>
       <td><span class="b ${{badge}}">${{esc(j.can_apply)}}</span><br><small style="color:var(--muted)">${{esc(j.apply_reason)}}</small></td>
       <td><b>${{esc(j.title)}}</b><br>${{esc(j.company)}}<br><small style="color:var(--muted)">${{esc(j.location)}} · ${{esc(j.posted)}}</small></td>
       <td>${{jdTag}}</td>
       <td><small><b>Why Good:</b> ${{esc((j.why_good||[]).join(' | '))}}<br><b>Gaps:</b> ${{esc((j.gaps||[]).join(' | '))}}</small></td>
-      <td><a href="${{esc(href)}}" target="_blank" rel="noopener noreferrer">Open</a></td>
+      <td>
+        <a href="${{esc(href)}}" target="_blank" rel="noopener noreferrer">Open</a><br>
+        <select data-url="${{esc(href)}}" style="margin-top:6px;padding:4px 6px;font-size:0.78rem" onchange="setTrack(this.dataset.url, this.value)">
+          ${{['Saved','Applied','Interviewing','Skipped'].map(opt => `<option value="${{opt}}" ${{curState === opt ? 'selected' : ''}}>${{opt}}</option>`).join('')}}
+        </select>
+      </td>
     </tr>`;
   }}).join('');
 }}
@@ -332,6 +612,7 @@ render();
 """
     (out_dir / "dashboard.html").write_text(html_doc, encoding="utf-8")
     print(f"[OK] Dashboard written: {out_dir / 'dashboard.html'} ({eligible_cnt} eligible, {verify_cnt} fallback, {stretch_cnt} stretch)")
+    return skill_upgrades
 
 
 def main():

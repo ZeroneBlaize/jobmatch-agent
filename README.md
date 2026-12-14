@@ -1,17 +1,17 @@
 # JobMatch Engine (Claude Code & Antigravity Edition)
 
-**Load your resume (`PDF` or `DOCX`) -> Discover matching job roles -> Scrape live openings with Scrapling -> Verify the actual JD & experience eligibility ("Can you apply?") -> Score every opening with honest "Why you fit" & gaps -> Generate a live offline HTML dashboard and JSON harness manifest.**
+**Load your resume (`PDF` or `DOCX`) -> Confirm real parsed values via Grill-Me (or `--skip-grill`) -> Scrape LinkedIn & Startup Boards with Scrapling -> Verify actual JDs & experience eligibility -> Generate ranked matches, Skills & Resume Upgrade Suggestions, CSV tracker, and a live HTML dashboard.**
 
-Designed around a clean **thin-pointer harness architecture** compatible with **Claude Code** (`/match`), **Google Antigravity** (`job-matcher` skill + `AGENTS.md`), **Codex**, and automated CI runners.
+Designed around a clean **thin-pointer agent harness** compatible with **Claude Code** (`/match`, `/grill-me`), **Google Antigravity** (`job-matcher` skill + `AGENTS.md`), **Codex**, and automated CI runners.
 
 ---
 
 ## Security & Privacy Guarantees
 
 - **Zero Credential / API Key Exposure:** Runs 100% locally with zero API keys, tokens, or external LLM/telemetry calls.
-- **PII Redaction by Default:** `tools/resume_parser.py` evaluates emails and phones (including `.docx` headers and footers) strictly in memory for ATS diagnostics (`has_email`, `has_phone`), masks PII inside warning snippets, and never writes raw emails, phone numbers, local host directory paths, or resume excerpts to `output/profile.json`.
+- **PII Redaction by Default:** `tools/resume_parser.py` evaluates emails and phones (including `.docx` headers/footers) strictly in memory for ATS diagnostics (`has_email`, `has_phone`), masks PII inside warnings and verification facts, and never writes raw emails, phone numbers, local host directory paths, or raw resume excerpts to `output/profile.json`.
 - **SSRF, TLS & Input Boundaries:** `tools/job_scraper.py` sets `SCRAPLING_INTERNAL_REQUESTS=0`, verifies TLS certificates by default (`verify=True`, `follow_redirects="safe"`), rejects internal/loopback IPs and non-`http(s)` schemes in `clean_url()`, treats scraped HTML strictly as untrusted data, and enforces `defusedxml` + 10 MB cumulative XML decompression limits on `.docx` archives.
-- **XSS & Link Injection Hardening:** `tools/scorer_and_report.py` HTML-escapes all candidate/ATS values, escapes `<`/`>`/`&` inside inline `<script>` JSON, enforces `http(s)` link checks (`rel="noopener noreferrer"`), and escapes Markdown table delimiters.
+- **XSS & Spreadsheet Guardrails:** `tools/scorer_and_report.py` HTML-escapes all fields, uses `data-url` attributes rather than string interpolation in JS handlers, escapes inline `<script>` JSON, validates `http(s)` links, and neutralizes spreadsheet formula injection (`=`, `+`, `-`, `@`) in `output/applications.csv`.
 
 See [`SECURITY.md`](SECURITY.md) for details.
 
@@ -19,21 +19,21 @@ See [`SECURITY.md`](SECURITY.md) for details.
 
 ## Features
 
-1. **Universal Resume Loader & ATS Checker (`tools/resume_parser.py`)**
-   - Supports `.pdf` (pure-Python `pypdf`, zero shell subprocess execution) and `.docx` (`python-docx` with header/footer extraction, plus size-guarded `defusedxml` ZIP fallback).
-   - Checks email/phone extractability and Workday-breaking non-ASCII date dashes without saving raw PII.
-   - Detects education level, inferred experience years, technical tools/skills (with strict word-boundary token matching), and suggests **target job titles**.
-2. **Scrapling Dual-Tier Live Scraper + JD Verifier (`tools/job_scraper.py`)**
-   - **`--engine auto` (default):** Starts with Scrapling `FetcherSession(impersonate="chrome", stealthy_headers=True)` for fast low-overhead HTTP fetching, tries LinkedIn's public search and guest job endpoints, and automatically escalates to `AsyncStealthySession` if JS/anti-bot challenges appear (with `--engine http|stealth|playwright` overrides).
-   - **Scrapling `Selector` JD Extraction:** Inspects `.show-more-less-html__markup` and fallback JD containers, drops `404`/closed listings, and parses real minimum experience requirements (`0-1 yr`, `0-2 yr`, `2+ yrs`, `3-5+ yrs`).
-   - **Graceful Fallback:** Marks rate-limited (`429`/`403`) pages as `VERIFY_JD` with a clear General Role Description fallback instead of silently dropping roles or guessing requirements.
-3. **Experience Gatekeeper & Honest Scorer (`tools/scorer_and_report.py`)**
-   - **Can Apply? Gate:** `ELIGIBLE` (experience fits), `STRETCH` (multi-year/senior requirement flagged with quote), or `VERIFY_JD` (rate-limited fallback).
-   - **Honest "Why You Are Good" & "Gaps" Breakdown:** Supports `--exclude` constraints across both titles and JD bodies.
-4. **Harness-Ready CLI & Live HTML Dashboard (`tools/run_jobmatch.py`, `output/dashboard.html`)**
-   - `--doctor --json` health check for Python dependencies, Scrapling fetchers, stealth browser availability, and SSRF guard status.
-   - `--json` mode keeps `stdout` pure JSON (`output/run_manifest.json`) while routing human progress logs cleanly to `stderr`.
-   - `--from-html-dir <dir>` deterministic offline HTML fixture runner for CI and agent harness smoke tests.
+1. **Universal Resume Loader & Real-Fact Extractor (`tools/resume_parser.py`)**
+   - Supports `.pdf` (pure-Python `pypdf`) and `.docx` (`python-docx` with header/footer extraction, plus size-guarded `defusedxml` ZIP fallback).
+   - Extracts `verification_facts` (`date_ranges`, redacted `experience_signals`, `single_mention_skills`, `borderline_domains`) alongside ATS checks.
+2. **Grill-Me Pre-Search Verification Gate (`tools/grill_me.py`)**
+   - Reviews real parsed facts **before** live scraping starts: confirms post-degree paid years vs internships, flags single-mention coursework tools for optional exclusion, surfaces ATS date/contact issues, refines target titles, toggles remote startup boards, and records dealbreakers.
+   - Supports an immediate **`--skip-grill`** flag (or pressing `s` interactively) and **`--grill-answers <json>`** for non-blocking agent/script orchestration.
+3. **Scrapling Multi-Source Live Scraper (`tools/job_scraper.py`)**
+   - **LinkedIn (`--engine auto|http|stealth|playwright`):** Uses Scrapling `FetcherSession(impersonate="chrome")` and escalates cleanly to `AsyncStealthySession` on JS/anti-bot challenges, dropping `404`/closed jobs and verifying `0-1`, `0-2`, `2+`, and `3-5+` yr JD gates with `VERIFY_JD` fallback on rate limits.
+   - **Top Startup & Remote Boards (`--sources auto|linkedin|startups|remotive|remoteok|himalayas|arbeitnow|all`):** Queries live public JSON feeds from **Himalayas**, **Remote OK**, **Remotive**, and **Arbeitnow** (and pairs with direct search links to **Wellfound**, **YC Work at a Startup**, and **HiringCafe** inside the dashboard).
+4. **Skills & Resume Upgrade Advisor (`output/resume_suggestions.md`, `dashboard.html`)**
+   - Ranks the highest-demand missing skills across verified JDs (`High` / `Medium` priority), shows your strongest overlapping tools, flags excluded skills, and prints grounded ATS & bullet-framing guidance.
+5. **Harness Observability, Evals & Application Tracker (`tools/run_jobmatch.py`)**
+   - `--doctor --json` environment & SSRF self-check.
+   - `--eval --json` built-in deterministic offline end-to-end regression suite.
+   - Writes structured **`output/trace.jsonl`**, **`output/run_manifest.json`**, **`output/applications.csv`**, and an interactive **`output/dashboard.html`** with `localStorage` Saved/Applied/Interviewing/Skipped tracking.
 
 ---
 
@@ -46,26 +46,28 @@ pip install -r requirements.txt
 scrapling install
 ```
 
-### 2. Verify Harness Readiness
+### 2. Run Harness Preflight & Evals
 ```bash
 python tools/run_jobmatch.py --doctor --json
+python tools/run_jobmatch.py --eval --json
 ```
 
-### 3. Run One Command on Any Resume
-Drop your resume in `resume_drop/` (git-ignored) or pass a path directly:
+### 3. Run End-to-End on Any Resume
 ```bash
+# Interactive terminal with Grill-Me gate (press 's' anytime to skip):
 python tools/run_jobmatch.py --resume resume_drop/my_cv.pdf --location "India"
+
+# Skip Grill-Me directly & query LinkedIn + Startup boards:
+python tools/run_jobmatch.py --resume resume_drop/my_cv.pdf --sources all --skip-grill --json
 ```
-Optional flags:
-- `--queries "GIS Specialist,GIS Analyst,Remote Sensing"` — override auto-suggested job titles
-- `--exp-years 0` — explicitly set post-degree paid years (`0` for freshers, `1`, `2`, etc.)
-- `--exclude "pytorch,tensorflow,deep learning"` — penalize roles requiring skills you do not have
-- `--engine auto|http|stealth|playwright` — choose Scrapling HTTP+stealth auto-escalation (default) or pin an engine
-- `--max-per-query 10` — cap scraped postings per title
-- `--delay-ms 2200` — polite pause with jitter between page loads (`ms`)
-- `--max-retries 2` — bounded `Retry-After` / backoff retries on `429`/`5xx`
-- `--from-html-dir <dir>` — run deterministically against offline saved HTML fixtures
-- `--json` — output pure machine-readable manifest JSON (`output/run_manifest.json`) to stdout
+Additional flags:
+- `--grill` / `--skip-grill` / `--grill-answers <json>` — force, skip, or supply pre-confirmed Grill-Me answers
+- `--sources auto|linkedin|startups|remotive|remoteok|himalayas|arbeitnow|all` — select live job sources
+- `--engine auto|http|stealth|playwright` — choose Scrapling transport
+- `--queries "GIS Specialist,Python Developer"` — override suggested titles
+- `--exp-years 0` — explicitly set post-degree paid years
+- `--exclude "pytorch,tensorflow"` — penalize roles requiring skills you want excluded
+- `--from-html-dir <dir>` — run deterministically against offline HTML fixtures
 
 ### 4. Run Automated Tests
 ```bash
@@ -73,7 +75,7 @@ PYTHONDONTWRITEBYTECODE=1 pytest -v -p no:cacheprovider
 ```
 
 ### 5. Use Inside Claude Code or Antigravity
-- **Claude Code:** Run `/match` or `/match resume_drop/my_cv.pdf`
+- **Claude Code:** Run `/grill-me`, `/match`, or `/match resume_drop/my_cv.pdf`
 - **Antigravity:** Trigger `@job-matcher` via `.agents/skills/job-matcher/SKILL.md` and `AGENTS.md`
 
 ---
@@ -88,21 +90,24 @@ jobmatch-agent/
 ├── LICENSE                          # MIT License
 ├── requirements.txt                 # Core dependencies (scrapling[fetchers], pypdf, python-docx, defusedxml)
 ├── requirements_freeze.txt          # Reference tested dependency snapshot
-├── .github/workflows/ci.yml         # Least-privilege GitHub Actions doctor, pytest & leak-check CI
+├── .github/workflows/ci.yml         # Least-privilege GitHub Actions doctor, eval, pytest & leak-check CI
 ├── .agents/skills/job-matcher/
 │   └── SKILL.md                     # Portable Agent Skill specification
 ├── .claude/
-│   ├── commands/match.md            # /match workflow for Claude Code
+│   ├── commands/
+│   │   ├── grill-me.md              # /grill-me pre-search assumption & resume confirmation gate
+│   │   └── match.md                 # /match workflow for Claude Code
 │   └── agents/jd-verifier.md        # Read-only subagent prompt for JD verification
 ├── tools/
-│   ├── resume_parser.py             # Resume parser + PII-safe ATS checker + role suggester
-│   ├── job_scraper.py               # Scrapling scraper + live JD verifier + offline fixture loader
-│   ├── scorer_and_report.py         # Experience gatekeeper + XSS-safe HTML dashboard
-│   └── run_jobmatch.py              # Unified harness CLI + --doctor + run_manifest.json
+│   ├── resume_parser.py             # Resume parser + verification_facts + PII-safe ATS checker
+│   ├── grill_me.py                  # Interactive & scriptable Grill-Me gate (with skip option)
+│   ├── job_scraper.py               # Scrapling LinkedIn + startup APIs (Himalayas, RemoteOK, Remotive, Arbeitnow)
+│   ├── scorer_and_report.py         # Eligibility gatekeeper + Skill Upgrade Advisor + HTML/CSV/MD exporter
+│   └── run_jobmatch.py              # Unified harness CLI + --doctor + --eval + trace.jsonl + run_manifest.json
 ├── tests/
-│   └── test_jobmatch.py             # Offline pytest suite (16 tests: PII, SSRF, regex bugs, harness JSON)
+│   └── test_jobmatch.py             # Offline pytest suite (19 tests)
 ├── resume_drop/                     # Drop candidate resumes here (git-ignored)
-└── output/                          # Generated JSON, MD, HTML, and run_manifest.json (git-ignored)
+└── output/                          # Generated JSON, CSV, MD, trace.jsonl, and dashboard.html (git-ignored)
 ```
 
 ## Contact
