@@ -10,6 +10,7 @@ TOOLS_DIR = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS_DIR))
 
 from grill_me import apply_grill_answers, build_grill_plan, run_grill_me
+from humanizer import audit_and_humanize, humanize_text
 from job_scraper import (
     RETRYABLE_STATUSES,
     build_search_url,
@@ -657,6 +658,33 @@ def test_skill_upgrade_advisor_csv_guard_and_eval_cli(tmp_path: Path):
     assert (cli_out / "grill_summary.json").exists()
     assert (cli_out / "applications.csv").exists()
     assert (cli_out / "resume_suggestions.md").exists()
+
+
+def test_wikipedia_humanizer_articles_prepositions_and_tonality():
+    sample = (
+        "Moreover, this comprehensive project serves as a pivotal hub on the the edge, "
+        "highlighting real outcomes after a hour of setup with an university team. "
+        "We discuss about how engineers cope up with it in a daily basis."
+    )
+    audit = audit_and_humanize(sample)
+    assert audit["verdict"] in ("needs-polish", "ai-heavy")
+    assert any("WP:AISIGNS vocabulary" in t for t in audit["ai_tells"])
+    assert any("Negative" in t or "copula" in t.lower() for t in audit["ai_tells"])
+    assert any("-ing" in t for t in audit["ai_tells"])
+    assert any("Duplicate word" in g for g in audit["grammar_issues"])
+    assert any("Article fix" in g for g in audit["grammar_issues"])
+    assert "serves as" not in audit["rewritten"]
+    assert "the the" not in audit["rewritten"]
+    assert "an hour" in audit["rewritten"]
+    assert "a university" in audit["rewritten"]
+    assert "discuss how" in audit["rewritten"]
+    assert "cope with" in audit["rewritten"]
+    assert "on a daily basis" in audit["rewritten"]
+
+    clean_line = humanize_text("Use an SQL database for an user working a honest shift.")
+    assert "an SQL" in clean_line
+    assert "a user" in clean_line
+    assert "an honest" in clean_line
 
 
 

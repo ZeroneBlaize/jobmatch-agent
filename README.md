@@ -34,6 +34,8 @@ See [`SECURITY.md`](SECURITY.md) for details.
    - `--doctor --json` environment & SSRF self-check.
    - `--eval --json` built-in deterministic offline end-to-end regression suite.
    - Writes structured **`output/trace.jsonl`**, **`output/run_manifest.json`**, **`output/applications.csv`**, and an interactive **`output/dashboard.html`** with `localStorage` Saved/Applied/Interviewing/Skipped tracking.
+6. **Wikipedia Signs-of-AI Humanizer & Grammar Polish (`tools/humanizer.py`)**
+   - Strips Wikipedia `WP:AISIGNS` AI tells (copula avoidance, buzzword padding, negative parallelisms, trailing `-ing` commentary, em-dash crutches), fixes article (`a` / `an` / `the`) and preposition (`in` / `on` / `to` / `for` / `with`) slips cleanly, and keeps generated coaching natural.
 
 ---
 
@@ -75,8 +77,8 @@ PYTHONDONTWRITEBYTECODE=1 pytest -v -p no:cacheprovider
 ```
 
 ### 5. Use Inside Claude Code or Antigravity
-- **Claude Code:** Run `/grill-me`, `/match`, or `/match resume_drop/my_cv.pdf`
-- **Antigravity:** Trigger `@job-matcher` via `.agents/skills/job-matcher/SKILL.md` and `AGENTS.md`
+- **Claude Code:** Run `/grill-me`, `/match`, `/humanize`, or `/match resume_drop/my_cv.pdf`
+- **Antigravity:** Trigger `@job-matcher` or `@humanizer` via `.agents/skills/` and `AGENTS.md`
 
 ---
 
@@ -91,16 +93,19 @@ jobmatch-agent/
 ├── requirements.txt                 # Core dependencies (scrapling[fetchers], pypdf, python-docx, defusedxml)
 ├── requirements_freeze.txt          # Reference tested dependency snapshot
 ├── .github/workflows/ci.yml         # Least-privilege GitHub Actions doctor, eval, pytest & leak-check CI
-├── .agents/skills/job-matcher/
-│   └── SKILL.md                     # Portable Agent Skill specification
+├── .agents/skills/
+│   ├── job-matcher/SKILL.md         # Portable Job Matcher skill specification
+│   └── humanizer/SKILL.md           # Wikipedia Signs-of-AI + article/preposition humanizer skill
 ├── .claude/
 │   ├── commands/
 │   │   ├── grill-me.md              # /grill-me pre-search assumption & resume confirmation gate
+│   │   ├── humanize.md              # /humanize prose & grammar cleanup workflow
 │   │   └── match.md                 # /match workflow for Claude Code
 │   └── agents/jd-verifier.md        # Read-only subagent prompt for JD verification
 ├── tools/
 │   ├── resume_parser.py             # Resume parser + verification_facts + PII-safe ATS checker
 │   ├── grill_me.py                  # Interactive & scriptable Grill-Me gate (with skip option)
+│   ├── humanizer.py                 # Wikipedia WP:AISIGNS + article/preposition/tonality rewriter
 │   ├── job_scraper.py               # Scrapling LinkedIn + startup APIs (Himalayas, RemoteOK, Remotive, Arbeitnow)
 │   ├── scorer_and_report.py         # Eligibility gatekeeper + Skill Upgrade Advisor + HTML/CSV/MD exporter
 │   └── run_jobmatch.py              # Unified harness CLI + --doctor + --eval + trace.jsonl + run_manifest.json

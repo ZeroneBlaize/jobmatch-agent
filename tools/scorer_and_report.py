@@ -9,8 +9,15 @@ import csv
 import html
 import json
 import re
+import sys
 from pathlib import Path
 from urllib.parse import quote_plus, urlparse
+
+_TOOLS_DIR = Path(__file__).resolve().parent
+if str(_TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TOOLS_DIR))
+
+from humanizer import audit_and_humanize, humanize_text
 
 SENIOR_TITLE_RE = re.compile(
     r"\b(?:senior|sr\.?|lead|principal|manager|director|architect|staff|vp)\b",
@@ -141,7 +148,7 @@ def analyze_resume_skill_upgrades(profile: dict, jobs: list[dict]) -> dict:
             "priority": priority,
             "was_excluded": was_excluded,
             "sample_roles": info["roles"],
-            "advice": advice,
+            "advice": humanize_text(advice),
         })
 
     top_matched = [
@@ -154,20 +161,23 @@ def analyze_resume_skill_upgrades(profile: dict, jobs: list[dict]) -> dict:
     if top_matched:
         strong_names = ", ".join(m["skill"] for m in top_matched[:4])
         framing_tips.append(
-            f"Lead your top summary/skills block with {strong_names} — they matched the most verified JDs."
+            f"Lead your top summary and skills section with {strong_names}, since those tools matched the most verified JDs."
         )
     if missing_ranked:
         top_gaps = ", ".join(m["skill"] for m in missing_ranked[:3] if not m["was_excluded"])
         if top_gaps:
             framing_tips.append(
-                f"Top concrete skill gaps across target JDs: {top_gaps}. Add honest project lines only where true, or treat them as your next learning sprint."
+                f"Biggest skill gaps across target JDs: {top_gaps}. Add honest project details where true, or pick one for your next weekend build."
             )
     if domains:
         framing_tips.append(
-            f"Anchor experience bullets in measurable outcomes (dataset size, accuracy, speedup, or tool stack) aligned with {', '.join(domains[:3])}."
+            f"Ground your bullet points in concrete numbers (dataset size, accuracy, runtime speedup, and tools) for {', '.join(domains[:3])}."
         )
     if not ats_fixes:
-        framing_tips.append("ATS text check passed cleanly (contact text extracted and no non-ASCII date dashes).")
+        framing_tips.append("ATS text check passed cleanly with contact text extracted and standard ASCII date dashes.")
+
+    framing_tips = [humanize_text(t) for t in framing_tips]
+    tonality_audit = audit_and_humanize(" ".join(framing_tips))
 
     return {
         "analyzed_jds": total_jds,
@@ -176,6 +186,8 @@ def analyze_resume_skill_upgrades(profile: dict, jobs: list[dict]) -> dict:
         "missing_skills_ranked": missing_ranked[:10],
         "ats_fixes": ats_fixes,
         "bullet_framing_tips": framing_tips,
+        "humanizer_verdict": tonality_audit["verdict"],
+        "humanizer_score": tonality_audit["score"],
     }
 
 
