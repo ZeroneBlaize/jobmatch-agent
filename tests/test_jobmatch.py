@@ -1,4 +1,5 @@
 import json
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -14,7 +15,9 @@ from job_scraper import (
     clean_url,
     compute_retry_delay_ms,
     extract_years_requirement,
+    load_jobs_from_html_dir,
     parse_job_html,
+    parse_search_cards,
 )
 from resume_parser import MAX_DOCX_XML_BYTES, parse_resume, run_ats_checks
 from scorer_and_report import has_token, md_cell, render_outputs, safe_http_url, score_and_evaluate
@@ -215,6 +218,204 @@ def test_title_years_exp_shorthand_flagged_as_stretch():
         "jd_text": "Python GIS work",
     }])
     assert ranked[0]["can_apply"] == "STRETCH"
+
+
+def test_ssrf_internal_ip_blocked_in_clean_url():
+    assert clean_url("http://127.0.0.1:8080/jobs/1") == ""
+    assert clean_url("http://localhost:4000/api") == ""
+    assert clean_url("http://169.254.169.254/latest/meta-data/") == ""
+    assert clean_url("http://10.0.0.5/internal") == ""
+    assert clean_url("http://[::1]:8000/secret") == ""
+    assert clean_url("https://www.linkedin.com/jobs/view/987654/?trackingId=xyz") == "https://www.linkedin.com/jobs/view/987654/"
+
+
+def test_extract_years_bugfixes():
+    note_refresher, lo, hi = extract_years_requirement(
+        "Includes an onboarding Python refresher module. Requires 4-6 years of backend experience."
+    )
+    assert (lo, hi) == (4, 6)
+    assert "4-6 Years" in note_refresher
+
+    note_multi, lo2, hi2 = extract_years_requirement(
+        "Team A expects 5-8 years of relevant experience; role B asks for 2-3 years of relevant experience."
+    )
+    assert (lo2, hi2) == (2, 3)
+    assert "2-3 Years" in note_multi
+
+    note_zero_two, lo3, hi3 = extract_years_requirement("Open to junior graduates with 0-2 yrs of Python work.")
+    assert (lo3, hi3) == (0, 2)
+    assert "0-2" in note_zero_two
+
+
+def test_scorer_two_year_gap_and_senior_word_boundaries():
+    profile = {
+        "resume_file": "cv.docx",
+        "experience_years": 0.5,
+        "skills_flat": ["python", "qgis"],
+        "excluded_skills": ["pytorch"],
+        "detected_domains": {"GIS & Spatial": ["qgis"]},
+    }
+    ranked = score_and_evaluate(
+        profile,
+        [
+            {
+                "query": "GIS Analyst",
+                "title": "CSR Geospatial Specialist",
+                "company": "MapCo",
+                "location": "Bengaluru",
+                "url": "https://example.com/1",
+                "jd_verified": True,
+                "exp_note": "0-1 Yr / Fresher Confirmed",
+                "jd_min_years": 0,
+                "jd_text": "Entry Python and QGIS work.",
+            },
+            {
+                "query": "GIS Analyst",
+                "title": "GIS Analyst",
+                "company": "TwoYearCo",
+                "location": "Bengaluru",
+                "url": "https://example.com/2",
+                "jd_verified": True,
+                "exp_note": "JD States 2+ Years",
+                "jd_min_years": 2,
+                "jd_text": "Requires 2+ years experience in Python.",
+            },
+            {
+                "query": "GIS Analyst",
+                "title": "PyTorch GIS Associate",
+                "company": "MLCo",
+                "location": "Remote",
+                "url": "https://example.com/3",
+                "jd_verified": False,
+                "exp_note": "General Description Fallback (HTTP 429)",
+                "jd_min_years": None,
+                "jd_text": "General summary fallback.",
+            },
+        ],
+    )
+    by_company = {r["company"]: r for r in ranked}
+    assert by_company["MapCo"]["can_apply"] == "ELIGIBLE"
+    assert by_company["TwoYearCo"]["can_apply"] == "STRETCH"
+    assert any("pytorch" in g.lower() for g in by_company["MLCo"]["gaps"])
+
+
+def test_docx_header_contact_extraction(tmp_path: Path):
+    cv = tmp_path / "header_cv.docx"
+    body_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        "<w:body><w:p><w:r><w:t>M.Sc Geoinformatics | Skills: Python, QGIS</w:t></w:r></w:p></w:body></w:document>"
+    )
+    hdr_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        "<w:p><w:r><w:t>header.person@example.org | +91 9876543210</w:t></w:r></w:p></w:hdr>"
+    )
+    with zipfile.ZipFile(cv, "w") as zf:
+        zf.writestr("word/document.xml", body_xml.encode("utf-8"))
+        zf.writestr("word/header1.xml", hdr_xml.encode("utf-8"))
+
+    profile = parse_resume(cv)
+    assert profile["ats_check"]["has_email"] is True
+    assert profile["ats_check"]["has_phone"] is True
+    assert "header.person@example.org" not in json.dumps(profile)
+
+
+def test_parse_search_cards_and_offline_html_dir(tmp_path: Path):
+    search_html = """
+    <html><body><ul>
+      <li><div class="base-card">
+        <a class="base-card__full-link" href="https://www.linkedin.com/jobs/view/101/?trk=foo">View</a>
+        <h3 class="base-search-card__title">Junior GIS Analyst</h3>
+        <h4 class="base-search-card__subtitle">EarthLabs</h4>
+        <span class="job-search-card__location">Bengaluru</span>
+        <time>2 days ago</time>
+      </div></li>
+      <li><div class="base-card">
+        <a class="base-card__full-link" href="https://www.linkedin.com/jobs/view/102/?trk=bar">View</a>
+        <h3 class="base-search-card__title">Senior GIS Lead</h3>
+        <h4 class="base-search-card__subtitle">ClosedCorp</h4>
+        <span class="job-search-card__location">Pune</span>
+        <time>1 week ago</time>
+      </div></li>
+    </ul></body></html>
+    """
+    cards = parse_search_cards(search_html, "GIS Analyst", "India", is_entry=True, max_per_query=5)
+    assert len(cards) == 2
+    assert cards[0]["url"] == "https://www.linkedin.com/jobs/view/101/"
+
+    fixtures = tmp_path / "fixtures"
+    fixtures.mkdir()
+    (fixtures / "search_1.html").write_text(search_html, encoding="utf-8")
+    (fixtures / "job_1.html").write_text(
+        '<div class="show-more-less-html__markup">Looking for 0-1 year fresher in Python and QGIS.</div>',
+        encoding="utf-8",
+    )
+    (fixtures / "job_2.html").write_text(
+        "<div class='banner'>This job is no longer accepting applications.</div>",
+        encoding="utf-8",
+    )
+    results = load_jobs_from_html_dir(fixtures, {"is_fresher_or_junior": True}, ["GIS Analyst"], "India", 5)
+    assert len(results) == 1
+    assert results[0]["company"] == "EarthLabs"
+    assert results[0]["jd_verified"] is True
+    assert results[0]["jd_min_years"] == 0
+
+
+def test_cli_doctor_and_offline_harness_json(tmp_path: Path):
+    runner = TOOLS_DIR / "run_jobmatch.py"
+    doc_proc = subprocess.run(
+        [sys.executable, str(runner), "--doctor", "--json"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert doc_proc.returncode == 0
+    doc_payload = json.loads(doc_proc.stdout)
+    assert doc_payload["status"] == "ok"
+    assert doc_payload["checks"]["scrapling"]["ok"] is True
+    assert doc_payload["checks"]["ssrf_internal_ip_guard"]["ok"] is True
+
+    cv = tmp_path / "candidate.docx"
+    _make_minimal_docx(cv, "M.Sc GIS | candidate@example.com | +91 9876543210 | Skills: Python, QGIS, ArcGIS")
+    fixtures = tmp_path / "html_fixtures"
+    fixtures.mkdir()
+    (fixtures / "search_1.html").write_text(
+        '<div class="base-card"><a class="base-card__full-link" href="https://example.com/jobs/77">link</a>'
+        '<h3 class="base-search-card__title">Junior GIS Analyst</h3>'
+        '<h4 class="base-search-card__subtitle">GeoWorks</h4>'
+        '<span class="job-search-card__location">Bengaluru</span></div>',
+        encoding="utf-8",
+    )
+    (fixtures / "job_1.html").write_text(
+        '<div class="show-more-less-html__markup">0-1 year fresher GIS Analyst with Python and QGIS.</div>',
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "out"
+    run_proc = subprocess.run(
+        [
+            sys.executable,
+            str(runner),
+            "--resume",
+            str(cv),
+            "--from-html-dir",
+            str(fixtures),
+            "--out-dir",
+            str(out_dir),
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert run_proc.returncode == 0
+    manifest = json.loads(run_proc.stdout)
+    assert manifest["status"] == "ok"
+    assert manifest["engine"] == "offline-html"
+    assert manifest["counts"]["total_jobs"] == 1
+    assert manifest["counts"]["eligible"] == 1
+    assert (out_dir / "dashboard.html").exists()
+    assert (out_dir / "run_manifest.json").exists()
 
 
 

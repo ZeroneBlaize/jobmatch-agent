@@ -60,29 +60,62 @@ def _redact_pii(text: str) -> str:
     return PHONE_RE.sub("[phone]", masked)
 
 
+def _extract_docx_header_footer_parts(doc) -> list[str]:
+    parts: list[str] = []
+    for section in getattr(doc, "sections", []):
+        for region in (getattr(section, "header", None), getattr(section, "footer", None)):
+            if region is None:
+                continue
+            for p in getattr(region, "paragraphs", []):
+                if p.text.strip():
+                    parts.append(p.text)
+            for tbl in getattr(region, "tables", []):
+                for row in tbl.rows:
+                    row_txt = " | ".join(c.text.strip() for c in row.cells if c.text.strip())
+                    if row_txt:
+                        parts.append(row_txt)
+    return parts
+
+
 def _extract_docx_text(resolved: Path) -> tuple[str, int, str]:
+    total_xml_bytes = 0
+    xml_payloads: list[bytes] = []
     with zipfile.ZipFile(resolved) as zf:
-        info = zf.getinfo("word/document.xml")
-        if info.file_size > MAX_DOCX_XML_BYTES:
+        doc_info = zf.getinfo("word/document.xml")
+        total_xml_bytes += doc_info.file_size
+        if total_xml_bytes > MAX_DOCX_XML_BYTES:
             raise ValueError(f"DOCX XML payload exceeds {MAX_DOCX_XML_BYTES} bytes limit.")
-        xml_bytes = zf.read(info)
+        xml_payloads.append(zf.read(doc_info))
+
+        for name in sorted(zf.namelist()):
+            if re.fullmatch(r"word/(?:header|footer)\d*\.xml", name):
+                info = zf.getinfo(name)
+                total_xml_bytes += info.file_size
+                if total_xml_bytes > MAX_DOCX_XML_BYTES:
+                    raise ValueError(f"DOCX XML payload exceeds {MAX_DOCX_XML_BYTES} bytes limit.")
+                xml_payloads.append(zf.read(info))
 
     try:
         import docx
+
         doc = docx.Document(str(resolved))
-        parts = [p.text for p in doc.paragraphs if p.text.strip()]
+        parts = _extract_docx_header_footer_parts(doc)
+        parts.extend(p.text for p in doc.paragraphs if p.text.strip())
         for tbl in doc.tables:
             for row in tbl.rows:
-                parts.append(" | ".join(c.text.strip() for c in row.cells))
+                row_txt = " | ".join(c.text.strip() for c in row.cells if c.text.strip())
+                if row_txt:
+                    parts.append(row_txt)
         return "\n".join(parts), 1, "python-docx"
     except (ImportError, KeyError, ValueError):
-        root = ET.fromstring(xml_bytes)
         ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
-        paras = []
-        for p_el in root.findall(".//w:p", ns):
-            texts = [t.text for t in p_el.findall(".//w:t", ns) if t.text]
-            if texts:
-                paras.append("".join(texts))
+        paras: list[str] = []
+        for xml_bytes in xml_payloads:
+            root = ET.fromstring(xml_bytes)
+            for p_el in root.findall(".//w:p", ns):
+                texts = [t.text for t in p_el.findall(".//w:t", ns) if t.text]
+                if texts:
+                    paras.append("".join(texts))
         return "\n".join(paras), 1, "defused-zipxml"
 
 
@@ -98,6 +131,7 @@ def extract_resume_text(path: Path) -> tuple[str, int, str]:
 
     if suffix == ".pdf":
         from pypdf import PdfReader
+
         reader = PdfReader(str(resolved))
         txt = "\n".join((p.extract_text() or "") for p in reader.pages)
         if not txt.strip():
@@ -139,12 +173,15 @@ def run_ats_checks(raw_text: str, pages: int) -> dict:
 def detect_experience_years(raw_text: str, explicit_years: float | None = None) -> tuple[float, str]:
     """Estimate post-degree paid years vs fresher/student status."""
     if explicit_years is not None:
-        return explicit_years, "explicit_override"
+        return max(0.0, float(explicit_years)), "explicit_override"
     tl = raw_text.lower()
-    m = re.search(r"(\d+)\+?\s+years?\s+of\s+(?:professional\s+|industry\s+|work\s+)?experience", tl)
+    m = re.search(
+        r"(\d+(?:\.\d+)?)\+?\s*(?:years?|yrs?)\s+(?:of\s+)?(?:professional\s+|industry\s+|relevant\s+|work\s+)?(?:experience|exp\b)",
+        tl,
+    )
     if m:
         return float(m.group(1)), "stated_in_summary"
-    if any(k in tl for k in ["present", "m.sc", "m.tech", "candidate", "intern"]):
+    if any(re.search(rf"\b{re.escape(k)}\b", tl) for k in ["present", "m.sc", "m.tech", "candidate", "intern", "fresher"]):
         return 0.5, "student_or_intern_inferred"
     return 1.0, "default_early_career"
 
@@ -181,7 +218,10 @@ def parse_resume(path: Path, explicit_years: float | None = None, excluded_skill
                 seen_q.add(q)
                 suggested_queries.append(q)
 
-    degrees = re.findall(r"(?:M\.Tech|M\.Sc|B\.Tech|B\.Sc|M\.S\.|B\.E\.|MBA|Ph\.?D)\b", raw_text)
+    degrees = re.findall(
+        r"(?:M\.Tech|M\.Sc|B\.Tech|B\.Sc|M\.S\.?|B\.S\.?|B\.E\.|B\.A\.|M\.A\.|MCA|BCA|MBA|Ph\.?D)\b",
+        raw_text,
+    )
 
     return {
         "resume_file": path.name,
@@ -211,14 +251,14 @@ def main():
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(profile, indent=2, ensure_ascii=False), encoding="utf-8")
 
-    print(f"[✓] Parsed resume ({profile['extractor']}): {args.resume.name}")
-    print(f"    Experience Level : {profile['experience_years']} yrs ({profile['experience_source']})")
-    print(f"    Detected Skills  : {', '.join(profile['skills_flat'][:15])}")
-    print(f"    Suggested Queries: {', '.join(profile['suggested_queries'])}")
+    print(f"[OK] Parsed resume ({profile['extractor']}): {args.resume.name}")
+    print(f"     Experience Level : {profile['experience_years']} yrs ({profile['experience_source']})")
+    print(f"     Detected Skills  : {', '.join(profile['skills_flat'][:15])}")
+    print(f"     Suggested Queries: {', '.join(profile['suggested_queries'])}")
     if profile["ats_check"]["warnings"]:
-        print("    ATS Warnings:")
+        print("     ATS Warnings:")
         for w in profile["ats_check"]["warnings"]:
-            print(f"      - {w}")
+            print(f"       - {w}")
 
 
 if __name__ == "__main__":

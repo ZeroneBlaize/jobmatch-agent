@@ -10,12 +10,17 @@ import re
 from pathlib import Path
 from urllib.parse import urlparse
 
+SENIOR_TITLE_RE = re.compile(
+    r"\b(?:senior|sr\.?|lead|principal|manager|director|architect|staff|vp)\b",
+    re.IGNORECASE,
+)
+
 
 def has_token(text: str, tok: str) -> bool:
     t = tok.strip().lower()
     if not t:
         return False
-    return bool(re.search(rf"(?<![a-z0-9]){re.escape(t)}(?![a-z0-9])", text))
+    return bool(re.search(rf"(?<![a-z0-9]){re.escape(t)}(?![a-z0-9])", text.lower()))
 
 
 def safe_http_url(url: str) -> str:
@@ -40,45 +45,56 @@ def score_and_evaluate(profile: dict, jobs: list[dict]) -> list[dict]:
 
     evaluated = []
     for j in jobs:
-        title_l = j["title"].lower()
-        jd_l = j.get("jd_text", "").lower()
+        title_l = str(j.get("title", "")).lower()
+        jd_l = str(j.get("jd_text", "")).lower()
         combo_l = f"{title_l} {jd_l}"
         jd_verified = bool(j.get("jd_verified", False))
         min_yr = j.get("jd_min_years")
 
         # 1. Experience Gate ("Can You Apply?")
-        senior_title_words = ["senior", "sr.", "sr ", "lead ", " lead", "principal", "manager", "director", "architect", "staff ", "vp "]
-        has_senior_title = any(w in title_l for w in senior_title_words)
-        title_yr_match = re.search(r"\b(\d{1,2})\s*(?:-|to|\+)\s*\d{0,2}\s*\+?\s*years?\b", title_l)
+        has_senior_title = bool(SENIOR_TITLE_RE.search(title_l))
+        title_yr_match = re.search(
+            r"\b(\d{1,2})\s*(?:-|to|\+)?\s*\d{0,2}\s*\+?\s*(?:years?|yrs?)\b",
+            title_l,
+        )
         if min_yr is None and title_yr_match:
             min_yr = int(title_yr_match.group(1))
 
         if has_senior_title:
             can_apply = "STRETCH"
             apply_reason = "Title indicates Senior/Lead/Manager level"
-        elif min_yr is not None and min_yr > cand_years + 1.5:
+        elif min_yr is not None and min_yr > cand_years + 1.0:
             can_apply = "STRETCH"
-            apply_reason = j.get("exp_note", f"Requires {min_yr}+ years")
+            apply_reason = j.get("exp_note") or f"Requires {min_yr}+ years"
             if apply_reason == "Years Not Explicitly Stated":
                 apply_reason = f"Title specifies {min_yr}+ years"
-        elif jd_verified and min_yr is not None and min_yr <= cand_years + 1.0:
+        elif jd_verified and min_yr is not None:
             can_apply = "ELIGIBLE"
-            apply_reason = j.get("exp_note", "Matches your experience level")
+            apply_reason = j.get("exp_note") or "Matches your experience level"
         elif jd_verified:
             can_apply = "ELIGIBLE"
             apply_reason = "No multi-year gate found in verified JD"
         else:
             can_apply = "VERIFY_JD"
-            apply_reason = j.get("exp_note", "General description used — verify years on link")
+            apply_reason = j.get("exp_note") or "General description used - verify years on link"
 
         # 2. Skill Overlap ("Why You Are Good") & Honest Gaps
         matched_skills = [s for s in cand_skills if has_token(combo_l, s)]
         if not matched_skills:
-            matched_skills = [d for d in cand_domains if any(has_token(combo_l, tok) for tok in d.split() if len(tok) > 3)]
+            matched_skills = [
+                d for d in cand_domains
+                if any(has_token(combo_l, tok) for tok in d.split() if len(tok) > 3)
+            ]
 
-        hit_excluded = [e for e in excluded if has_token(jd_l, e)]
-        common_tech_watch = ["sql", "python", "aws", "azure", "docker", "kubernetes", "react", "java", "arcgis", "qgis", "pytorch", "tensorflow"]
-        missing_in_jd = [t for t in common_tech_watch if has_token(jd_l, t) and t not in cand_skills]
+        hit_excluded = [e for e in excluded if has_token(combo_l, e)]
+        common_tech_watch = [
+            "sql", "python", "aws", "azure", "docker", "kubernetes",
+            "react", "java", "arcgis", "qgis", "pytorch", "tensorflow",
+        ]
+        missing_in_jd = [
+            t for t in common_tech_watch
+            if has_token(jd_l, t) and t not in cand_skills
+        ]
 
         # 3. Weighted Fit Score (0-100)
         skill_score = min(98, 52 + len(matched_skills) * 10)
@@ -88,11 +104,11 @@ def score_and_evaluate(profile: dict, jobs: list[dict]) -> list[dict]:
         if can_apply == "STRETCH":
             exp_score = 32
         elif can_apply == "ELIGIBLE":
-            exp_score = 90 if "confirmed" in apply_reason.lower() else 80
+            exp_score = 90 if "confirmed" in str(apply_reason).lower() else 80
         else:
             exp_score = 70
 
-        query_words = [w for w in j.get("query", "").lower().split() if len(w) > 2]
+        query_words = [w for w in str(j.get("query", "")).lower().split() if len(w) > 2]
         domain_score = 90 if any(w in title_l for w in query_words) else 72
         loc_score = 85
 
@@ -136,10 +152,13 @@ def score_and_evaluate(profile: dict, jobs: list[dict]) -> list[dict]:
     return evaluated
 
 
-def render_outputs(profile: dict, ranked: list[dict], out_dir: Path):
+def render_outputs(profile: dict, ranked: list[dict], out_dir: Path) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     sanitized_ranked = [{**r, "url": safe_http_url(r.get("url", ""))} for r in ranked]
-    (out_dir / "ranked_jobs.json").write_text(json.dumps(sanitized_ranked, indent=2, ensure_ascii=False), encoding="utf-8")
+    (out_dir / "ranked_jobs.json").write_text(
+        json.dumps(sanitized_ranked, indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
 
     eligible_cnt = sum(1 for r in sanitized_ranked if r["can_apply"] == "ELIGIBLE")
     verify_cnt = sum(1 for r in sanitized_ranked if r["can_apply"] == "VERIFY_JD")
@@ -149,7 +168,7 @@ def render_outputs(profile: dict, ranked: list[dict], out_dir: Path):
     domains_str = ", ".join(profile.get("detected_domains", {}).keys())
 
     md_lines = [
-        "# JobMatch Engine — Ranked & Verified Results",
+        "# JobMatch Engine - Ranked & Verified Results",
         "",
         f"- **Resume:** `{md_cell(resume_name)}` ({profile['experience_years']} yrs inferred)",
         f"- **Detected Domains:** {md_cell(domains_str)}",
@@ -191,7 +210,7 @@ def render_outputs(profile: dict, ranked: list[dict], out_dir: Path):
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>JobMatch Engine — Live Dashboard</title>
+<title>JobMatch Engine - Live Dashboard</title>
 <style>
   :root {{
     --bg:#f8fafc; --card:#fff; --text:#0f172a; --muted:#475569; --border:#e2e8f0;
@@ -222,6 +241,7 @@ def render_outputs(profile: dict, ranked: list[dict], out_dir: Path):
   .b-good {{ background:var(--good-bg); color:var(--good); }}
   .b-warn {{ background:var(--warn-bg); color:var(--warn); }}
   .b-bad {{ background:var(--bad-bg); color:var(--bad); }}
+  .empty {{ text-align:center; padding:28px 12px; color:var(--muted); }}
   a {{ color:var(--accent); font-weight:600; text-decoration:none; }}
   a:hover {{ text-decoration:underline; }}
 </style>
@@ -230,7 +250,7 @@ def render_outputs(profile: dict, ranked: list[dict], out_dir: Path):
 <div class="wrap">
   <header>
     <div>
-      <h1 style="margin:0;font-size:1.5rem;">JobMatch Engine — Personalized Job &amp; Eligibility Dashboard</h1>
+      <h1 style="margin:0;font-size:1.5rem;">JobMatch Engine - Personalized Job &amp; Eligibility Dashboard</h1>
       <div style="color:var(--muted);font-size:0.9rem;">Resume: <b>{esc_resume}</b> | Experience: <b>{esc_exp} yrs</b> | Skills: {esc_skills}</div>
     </div>
     <button onclick="document.body.classList.toggle('dark')">Toggle Dark / Light</button>
@@ -269,15 +289,28 @@ function safeUrl(u) {{
     return (p.protocol === 'http:' || p.protocol === 'https:') ? p.href : '#';
   }} catch {{ return '#'; }}
 }}
+function jobSearchHaystack(j) {{
+  return [
+    j.title, j.company, j.location, j.query, j.posted,
+    j.apply_reason, j.exp_note, j.jd_text,
+    ...(j.matched_skills || []),
+    ...(j.why_good || []),
+    ...(j.gaps || []),
+  ].join(' ').toLowerCase();
+}}
 function render() {{
-  const q = document.getElementById('q').value.toLowerCase();
+  const q = document.getElementById('q').value.trim().toLowerCase();
   const g = document.getElementById('gate').value;
   const rows = JOBS.filter(j => {{
     if (g === 'can_or_verify' && j.can_apply === 'STRETCH') return false;
     if (g === 'ELIGIBLE' && j.can_apply !== 'ELIGIBLE') return false;
-    if (q && !JSON.stringify(j).toLowerCase().includes(q)) return false;
+    if (q && !jobSearchHaystack(j).includes(q)) return false;
     return true;
   }});
+  if (rows.length === 0) {{
+    document.getElementById('tb').innerHTML = '<tr><td colspan="6" class="empty">No matching jobs for the current filter. Try switching the gate dropdown to "Show All" or clearing the search box.</td></tr>';
+    return;
+  }}
   document.getElementById('tb').innerHTML = rows.map(j => {{
     const badge = j.can_apply === 'ELIGIBLE' ? 'b-good' : (j.can_apply === 'VERIFY_JD' ? 'b-warn' : 'b-bad');
     const jdTag = j.jd_verified ? '<span class="b b-good">JD Verified</span>' : '<span class="b b-warn">General Fallback</span>';
@@ -298,7 +331,7 @@ render();
 </html>
 """
     (out_dir / "dashboard.html").write_text(html_doc, encoding="utf-8")
-    print(f"[✓] Dashboard written: {out_dir / 'dashboard.html'} ({eligible_cnt} eligible, {verify_cnt} fallback, {stretch_cnt} stretch)")
+    print(f"[OK] Dashboard written: {out_dir / 'dashboard.html'} ({eligible_cnt} eligible, {verify_cnt} fallback, {stretch_cnt} stretch)")
 
 
 def main():
