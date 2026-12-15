@@ -6,9 +6,20 @@
 # Install locked upstream skills from their official GitHub sources:
 npx skills install
 
-# Pull the latest updated upstream versions anytime:
-npx skills update
+# Check for newer upstream commits and ask before updating:
+python tools/skills_manager.py --ensure
+
+# Offline backup (writes lightweight local fallback stubs into gitignored .agents/skills/ if offline):
+python tools/skills_manager.py --backup
 ```
+
+Wait-free update check via JSON:
+
+```bash
+python tools/skills_manager.py --check --json
+```
+
+All core runtime logic (`tools/humanizer.py`, `tools/grill_me.py`, `tools/job_scraper.py`) also works 100% standalone offline even if external skills are not installed yet.
 
 Or install individually:
 

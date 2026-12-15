@@ -37,6 +37,7 @@ from job_scraper import (
 )
 from resume_parser import parse_resume
 from scorer_and_report import render_outputs, score_and_evaluate
+from skills_manager import ensure_skills, inspect_skills_state
 
 
 def _append_trace(trace_path: Path, event: str, payload: dict) -> None:
@@ -49,8 +50,8 @@ def _append_trace(trace_path: Path, event: str, payload: dict) -> None:
         fh.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
-def run_doctor() -> dict:
-    """Verify Python environment, Scrapling fetchers, parsers, and security guards for agent harnesses."""
+def run_doctor(check_skill_updates: bool = False) -> dict:
+    """Verify Python environment, Scrapling fetchers, parsers, skill backups, and security guards."""
     checks: dict[str, dict] = {}
     required_modules = (
         ("scrapling", "Core adaptive parser (Selector)"),
@@ -100,6 +101,19 @@ def run_doctor() -> dict:
         "ok": internal_ip_guard,
         "value": os.environ.get("SCRAPLING_INTERNAL_REQUESTS", ""),
         "description": "Blocks SSRF requests to private/loopback IP addresses",
+    }
+
+    skill_state = inspect_skills_state(TOOLS_DIR.parent, check_remote=check_skill_updates)
+    checks["upstream_skills"] = {
+        "ok": bool(skill_state["installed_count"] > 0 or skill_state["backup_ready"]),
+        "installed_count": skill_state["installed_count"],
+        "total_locked": skill_state["total_locked"],
+        "backup_ready": skill_state["backup_ready"],
+        "missing": skill_state["missing"],
+        "using_backup": skill_state["using_backup"],
+        "updates_available": skill_state["updates_available"],
+        "update_prompt": skill_state["update_prompt"],
+        "description": "Upstream skills via skills-lock.json with local offline backup fallback",
     }
 
     return {
@@ -236,6 +250,7 @@ def _emit_error(message: str, as_json: bool) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description="JobMatch Engine - Resume to Live Ranked HTML")
     ap.add_argument("--doctor", action="store_true", help="Verify runtime dependencies, Scrapling, and harness readiness")
+    ap.add_argument("--check-skill-updates", action="store_true", help="Check upstream skills-lock.json for newer commits and prompt before updating")
     ap.add_argument("--eval", action="store_true", help="Run deterministic offline end-to-end harness evaluation suite")
     ap.add_argument("--resume", type=Path, default=None, help="Path to PDF or DOCX resume")
     ap.add_argument("--location", default="India", help="Target job location (default: India)")
@@ -258,14 +273,35 @@ def main() -> int:
     args = ap.parse_args()
 
     if args.doctor:
-        report = run_doctor()
+        report = run_doctor(check_skill_updates=args.check_skill_updates)
         if args.json:
             print(json.dumps(report, indent=2))
         else:
             print(f"[{'OK' if report['status'] == 'ok' else 'ERR'}] JobMatch Harness Doctor (Python {report['python']})")
             for name, item in report["checks"].items():
                 print(f"  - {name}: {'ok' if item.get('ok') else 'missing/warning'} ({item.get('description')})")
+            prompt = report["checks"].get("upstream_skills", {}).get("update_prompt")
+            if prompt:
+                print(f"  [Skills Notice] {prompt}")
         return 0 if report["status"] == "ok" else 1
+
+    if args.check_skill_updates and args.resume is None and not args.eval:
+        skill_report = ensure_skills(
+            TOOLS_DIR.parent,
+            check_remote=True,
+            auto_update=False,
+            interactive=not args.json,
+        )
+        if args.json:
+            print(json.dumps(skill_report, indent=2))
+        else:
+            print(
+                f"[Skills] Installed: {skill_report['installed_count']}/{skill_report['total_locked']} "
+                f"| Backup Ready: {skill_report['backup_ready']}"
+            )
+            if skill_report.get("update_prompt"):
+                print(f"[Notice] {skill_report['update_prompt']}")
+        return 0
 
     if args.eval:
         eval_report = run_eval_harness()

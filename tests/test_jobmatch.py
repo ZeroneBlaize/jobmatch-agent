@@ -36,6 +36,7 @@ from scorer_and_report import (
     safe_http_url,
     score_and_evaluate,
 )
+from skills_manager import ensure_skills, inspect_skills_state, install_offline_backups
 
 
 def _make_minimal_docx(path: Path, text: str) -> None:
@@ -685,6 +686,83 @@ def test_wikipedia_humanizer_articles_prepositions_and_tonality():
     assert "an SQL" in clean_line
     assert "a user" in clean_line
     assert "an honest" in clean_line
+
+
+def test_skills_manager_backup_and_update_prompt(tmp_path: Path):
+    lock_payload = {
+        "version": 2,
+        "skills": {
+            "humanizer": {
+                "source": "blader/humanizer",
+                "commit": "1111111111111111111111111111111111111111",
+                "skillPath": "SKILL.md",
+                "sourceType": "github",
+            },
+            "grill-me": {
+                "source": "mattpocock/skills",
+                "commit": "2222222222222222222222222222222222222222",
+                "skillPath": "skills/productivity/grill-me/SKILL.md",
+                "sourceType": "github",
+            },
+        },
+    }
+    (tmp_path / "skills-lock.json").write_text(json.dumps(lock_payload), encoding="utf-8")
+
+    # 1. When npx is unavailable/offline, ensure_skills installs offline backups safely
+    state_offline = ensure_skills(
+        tmp_path,
+        check_remote=False,
+        interactive=False,
+        cli_runner=lambda _root, _args: (False, "offline"),
+    )
+    assert state_offline["installed_count"] == 2
+    assert set(state_offline["using_backup"]) == {"humanizer", "grill-me"}
+    assert (tmp_path / ".agents" / "skills" / "humanizer" / "SKILL.md").is_file()
+    assert (tmp_path / ".agents" / "skills" / "grill-me" / "SKILL.md").is_file()
+
+    # 2. When upstream advances, ensure_skills asks before running update
+    seen_prompts: list[str] = []
+    cli_calls: list[list[str]] = []
+
+    def fake_remote(source: str) -> str:
+        return (
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            if source == "mattpocock/skills"
+            else "1111111111111111111111111111111111111111"
+        )
+
+    def fake_cli(_root: Path, subargs: list[str]) -> tuple[bool, str]:
+        cli_calls.append(subargs)
+        return True, "updated"
+
+    declined = ensure_skills(
+        tmp_path,
+        check_remote=True,
+        interactive=True,
+        remote_fetcher=fake_remote,
+        cli_runner=fake_cli,
+        prompt_fn=lambda q: seen_prompts.append(q) or "n",
+    )
+    assert len(seen_prompts) == 1
+    assert "grill-me" in seen_prompts[0]
+    assert len(declined["updates_available"]) == 1
+    assert cli_calls == []
+    assert "update_available_awaiting_user_confirmation" in declined["actions"]
+
+    accepted = ensure_skills(
+        tmp_path,
+        check_remote=True,
+        interactive=True,
+        remote_fetcher=fake_remote,
+        cli_runner=fake_cli,
+        prompt_fn=lambda _q: "y",
+    )
+    assert cli_calls == [["update", "-y"]]
+    assert "updated_upstream_skills" in accepted["actions"]
+
+    # Explicit backup helper respects existing files unless force=True
+    assert install_offline_backups(tmp_path, skill_names=["humanizer"], force=False) == []
+    assert inspect_skills_state(tmp_path, check_remote=False)["backup_ready"] is True
 
 
 

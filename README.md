@@ -48,12 +48,17 @@ pip install -r requirements.txt
 scrapling install
 ```
 
-### 2. Install & Update Upstream Agent Skills (Installed From Source)
-Third-party skills (`blader/humanizer`, `mattpocock/skills`, `D4Vinci/Scrapling`) are **not** bundled directly inside this repository. Restore or update them anytime from [`skills-lock.json`](skills-lock.json):
+### 2. Install, Check Updates & Offline Backup for Agent Skills
+Third-party skills (`blader/humanizer`, `mattpocock/skills`, `D4Vinci/Scrapling`) are **not** bundled verbatim in this repository. Install them from [`skills-lock.json`](skills-lock.json), check for upstream updates with confirmation, or restore the built-in offline backup stubs automatically if offline/without Node.js:
 ```bash
+# Preferred (live from upstream GitHub sources):
 npx skills install
-# Or pull the latest upstream skill updates:
-npx skills update
+
+# Check for newer upstream commits and ask before updating:
+python tools/skills_manager.py --ensure
+
+# Offline / no-npx fallback backup (writes gitignored stubs backed by tools/*.py):
+python tools/skills_manager.py --backup
 ```
 
 ### 3. Run Harness Preflight & Evals
@@ -117,9 +122,10 @@ jobmatch-agent/
 │   ├── humanizer.py                 # Wikipedia WP:AISIGNS + article/preposition/tonality rewriter
 │   ├── job_scraper.py               # Scrapling LinkedIn + startup APIs (Himalayas, RemoteOK, Remotive, Arbeitnow)
 │   ├── scorer_and_report.py         # Eligibility gatekeeper + Skill Upgrade Advisor + HTML/CSV/MD exporter
+│   ├── skills_manager.py            # Upstream lockfile update checker (asks before updating) + offline skill backup
 │   └── run_jobmatch.py              # Unified harness CLI + --doctor + --eval + trace.jsonl + run_manifest.json
 ├── tests/
-│   └── test_jobmatch.py             # Offline pytest suite (20 tests)
+│   └── test_jobmatch.py             # Offline pytest suite (21 tests)
 ├── resume_drop/                     # Drop candidate resumes here (git-ignored)
 └── output/                          # Generated JSON, CSV, MD, trace.jsonl, and dashboard.html (git-ignored)
 ```
