@@ -22,3 +22,10 @@ __pycache__/
 .coverage
 htmlcov/
 .DS_Store
+
+# skills:start
+/.agents/skills/grill-me
+/.agents/skills/grilling
+/.agents/skills/humanizer
+/.agents/skills/scrapling-official
+# skills:end

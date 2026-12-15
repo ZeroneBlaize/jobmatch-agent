@@ -1,5 +1,7 @@
 # /grill-me — Stress-Test Parsed Resume Facts Before Scraping
 
+> Upstream inspiration: [`grill-me`](https://github.com/mattpocock/skills) by Matt Pocock (installable locally via `npx skills install`; see [`CREDITS.md`](CREDITS.md)).
+
 Run `python tools/grill_me.py --profile output/profile.json --plan-json` (or `python tools/resume_parser.py --resume "<RESUME_PATH>" --out output/profile.json` first) to inspect every real fact extracted from the resume before querying live job boards.
 
 ## Goal

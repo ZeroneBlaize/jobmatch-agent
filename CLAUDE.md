@@ -7,7 +7,8 @@ You are running **JobMatch Engine**, a universal resume-to-live-jobs matcher, ex
 - Main workflow command: [`.claude/commands/match.md`](.claude/commands/match.md)
 - Pre-search assumption interrogation: [`.claude/commands/grill-me.md`](.claude/commands/grill-me.md)
 - Prose & tonality cleanup: [`.claude/commands/humanize.md`](.claude/commands/humanize.md)
-- Portable skill definitions: [`.agents/skills/job-matcher/SKILL.md`](.agents/skills/job-matcher/SKILL.md) and [`.agents/skills/humanizer/SKILL.md`](.agents/skills/humanizer/SKILL.md)
+- Portable skill definition: [`.agents/skills/job-matcher/SKILL.md`](.agents/skills/job-matcher/SKILL.md)
+- Upstream community skills (`humanizer`, `grill-me`, `grilling`, `scrapling-official`): installed from [`skills-lock.json`](skills-lock.json) via `npx skills install` (see [`CREDITS.md`](CREDITS.md))
 - Read-only JD verification agent: [`.claude/agents/jd-verifier.md`](.claude/agents/jd-verifier.md)
 
 ## Standing Rules

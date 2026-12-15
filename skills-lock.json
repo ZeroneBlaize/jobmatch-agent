@@ -1,0 +1,33 @@
+{
+  "skills": {
+    "grill-me": {
+      "commit": "665a2d04a818b88e57e5f535f958794134857c25",
+      "computedHash": "ab1acb9fbd9eaee03da254abb8a8de228d1e7a07475fe959da4a5eefa34ea4b9",
+      "skillPath": "skills/productivity/grill-me/SKILL.md",
+      "source": "mattpocock/skills",
+      "sourceType": "github"
+    },
+    "grilling": {
+      "commit": "665a2d04a818b88e57e5f535f958794134857c25",
+      "computedHash": "d5a97de4772ce8bd340be2870235fe94a0c97ec19cfb33f1d9459d59a9dbbd40",
+      "skillPath": "skills/productivity/grilling/SKILL.md",
+      "source": "mattpocock/skills",
+      "sourceType": "github"
+    },
+    "humanizer": {
+      "commit": "a7d8ee075f06e624024beac0d4485b179a5e16ab",
+      "computedHash": "5b1f74c933f91161808a82179bbd2b93b2d352c7275ca04e74bd4d691651a6ab",
+      "skillPath": "SKILL.md",
+      "source": "blader/humanizer",
+      "sourceType": "github"
+    },
+    "scrapling-official": {
+      "commit": "47eb841fe5c8873d629f9dc5b5a09dddedc0f259",
+      "computedHash": "4371487cb68d9aab50a0ecdc3243deffc2e50ab5e24f8b5258af05b117252c85",
+      "skillPath": "agent-skill/Scrapling-Skill/SKILL.md",
+      "source": "D4Vinci/Scrapling",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

@@ -13,7 +13,7 @@ Designed around a clean **thin-pointer agent harness** compatible with **Claude 
 - **SSRF, TLS & Input Boundaries:** `tools/job_scraper.py` sets `SCRAPLING_INTERNAL_REQUESTS=0`, verifies TLS certificates by default (`verify=True`, `follow_redirects="safe"`), rejects internal/loopback IPs and non-`http(s)` schemes in `clean_url()`, treats scraped HTML strictly as untrusted data, and enforces `defusedxml` + 10 MB cumulative XML decompression limits on `.docx` archives.
 - **XSS & Spreadsheet Guardrails:** `tools/scorer_and_report.py` HTML-escapes all fields, uses `data-url` attributes rather than string interpolation in JS handlers, escapes inline `<script>` JSON, validates `http(s)` links, and neutralizes spreadsheet formula injection (`=`, `+`, `-`, `@`) in `output/applications.csv`.
 
-See [`SECURITY.md`](SECURITY.md) for details.
+See [`SECURITY.md`](SECURITY.md) for security boundaries and [`CREDITS.md`](CREDITS.md) for upstream skill & library attributions.
 
 ---
 
@@ -41,20 +41,28 @@ See [`SECURITY.md`](SECURITY.md) for details.
 
 ## Quick Start
 
-### 1. Install Dependencies
+### 1. Install Python Dependencies
 ```bash
 pip install -r requirements.txt
 # Optional for --engine stealth browser escalation / Playwright fallback:
 scrapling install
 ```
 
-### 2. Run Harness Preflight & Evals
+### 2. Install & Update Upstream Agent Skills (Installed From Source)
+Third-party skills (`blader/humanizer`, `mattpocock/skills`, `D4Vinci/Scrapling`) are **not** bundled directly inside this repository. Restore or update them anytime from [`skills-lock.json`](skills-lock.json):
+```bash
+npx skills install
+# Or pull the latest upstream skill updates:
+npx skills update
+```
+
+### 3. Run Harness Preflight & Evals
 ```bash
 python tools/run_jobmatch.py --doctor --json
 python tools/run_jobmatch.py --eval --json
 ```
 
-### 3. Run End-to-End on Any Resume
+### 4. Run End-to-End on Any Resume
 ```bash
 # Interactive terminal with Grill-Me gate (press 's' anytime to skip):
 python tools/run_jobmatch.py --resume resume_drop/my_cv.pdf --location "India"
@@ -71,14 +79,14 @@ Additional flags:
 - `--exclude "pytorch,tensorflow"` — penalize roles requiring skills you want excluded
 - `--from-html-dir <dir>` — run deterministically against offline HTML fixtures
 
-### 4. Run Automated Tests
+### 5. Run Automated Tests
 ```bash
 PYTHONDONTWRITEBYTECODE=1 pytest -v -p no:cacheprovider
 ```
 
-### 5. Use Inside Claude Code or Antigravity
+### 6. Use Inside Claude Code or Antigravity
 - **Claude Code:** Run `/grill-me`, `/match`, `/humanize`, or `/match resume_drop/my_cv.pdf`
-- **Antigravity:** Trigger `@job-matcher` or `@humanizer` via `.agents/skills/` and `AGENTS.md`
+- **Antigravity / Universal Skills:** Install upstream skills via `npx skills install`, then trigger `@job-matcher`, `@grill-me`, `@humanizer`, or `@scrapling-official`
 
 ---
 
@@ -88,18 +96,19 @@ PYTHONDONTWRITEBYTECODE=1 pytest -v -p no:cacheprovider
 jobmatch-agent/
 ├── AGENTS.md                        # Antigravity / Codex entrypoint
 ├── CLAUDE.md                        # Claude Code entrypoint
+├── CREDITS.md                       # Upstream skills & third-party library attributions
 ├── SECURITY.md                      # Privacy-by-design, SSRF & TLS policy
 ├── LICENSE                          # MIT License
+├── skills-lock.json                 # Upstream skill sources (blader/humanizer, mattpocock/skills, D4Vinci/Scrapling)
 ├── requirements.txt                 # Core dependencies (scrapling[fetchers], pypdf, python-docx, defusedxml)
 ├── requirements_freeze.txt          # Reference tested dependency snapshot
 ├── .github/workflows/ci.yml         # Least-privilege GitHub Actions doctor, eval, pytest & leak-check CI
 ├── .agents/skills/
-│   ├── job-matcher/SKILL.md         # Portable Job Matcher skill specification
-│   └── humanizer/SKILL.md           # Wikipedia Signs-of-AI + article/preposition humanizer skill
+│   └── job-matcher/SKILL.md         # This repository's native Job Matcher skill (upstream skills are gitignored & installed via npx skills)
 ├── .claude/
 │   ├── commands/
-│   │   ├── grill-me.md              # /grill-me pre-search assumption & resume confirmation gate
-│   │   ├── humanize.md              # /humanize prose & grammar cleanup workflow
+│   │   ├── grill-me.md              # Thin wrapper invoking tools/grill_me.py (inspired by mattpocock/skills)
+│   │   ├── humanize.md              # Thin wrapper invoking tools/humanizer.py + upstream blader/humanizer
 │   │   └── match.md                 # /match workflow for Claude Code
 │   └── agents/jd-verifier.md        # Read-only subagent prompt for JD verification
 ├── tools/
@@ -110,10 +119,19 @@ jobmatch-agent/
 │   ├── scorer_and_report.py         # Eligibility gatekeeper + Skill Upgrade Advisor + HTML/CSV/MD exporter
 │   └── run_jobmatch.py              # Unified harness CLI + --doctor + --eval + trace.jsonl + run_manifest.json
 ├── tests/
-│   └── test_jobmatch.py             # Offline pytest suite (19 tests)
+│   └── test_jobmatch.py             # Offline pytest suite (20 tests)
 ├── resume_drop/                     # Drop candidate resumes here (git-ignored)
 └── output/                          # Generated JSON, CSV, MD, trace.jsonl, and dashboard.html (git-ignored)
 ```
+
+## Credits & Upstream Sources
+
+- [`blader/humanizer`](https://github.com/blader/humanizer) by Siqi Chen (MIT) + [Wikipedia `WP:AISIGNS`](https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing)
+- [`mattpocock/skills`](https://github.com/mattpocock/skills) (`grill-me` / `grilling`) by Matt Pocock
+- [`D4Vinci/Scrapling`](https://github.com/D4Vinci/Scrapling) (`scrapling` & `scrapling-official`, BSD-3-Clause) by Karim Shoair
+- [`vercel-labs/skills`](https://github.com/vercel-labs/skills) (`npx skills install` / `npx skills update`)
+
+Full attributions and licenses live in [`CREDITS.md`](CREDITS.md).
 
 ## Contact
 

@@ -1,6 +1,6 @@
 # /humanize — Wikipedia AI-Writing Cleanup & Natural Tonality
 
-Audit and rewrite prose, resume bullets, READMEs, or suggestions using [`humanizer`](.agents/skills/humanizer/SKILL.md) and `tools/humanizer.py` (grounded in **Wikipedia:Signs of AI writing**, English article/preposition rules, and natural human tonality).
+Audit and rewrite prose, resume bullets, READMEs, or suggestions using `tools/humanizer.py` and the upstream [`blader/humanizer`](https://github.com/blader/humanizer) skill installed via `npx skills install` (grounded in **Wikipedia:Signs of AI writing**, English article/preposition rules, and natural human tonality; see [`CREDITS.md`](CREDITS.md)).
 
 ## Usage
 ```bash
