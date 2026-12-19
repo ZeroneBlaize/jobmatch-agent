@@ -141,4 +141,4 @@ Full attributions and licenses live in [`CREDITS.md`](CREDITS.md).
 
 ## Contact
 
-Questions, feedback, or collaboration: [sahildeshpande1098+jobmatch@gmail.com](mailto:sahildeshpande1098+jobmatch@gmail.com).
+Questions, feedback, or collaboration: [zeroneblaize+github@gmail.com](mailto:zeroneblaize+github@gmail.com).
