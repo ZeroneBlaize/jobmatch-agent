@@ -529,16 +529,21 @@ def parse_remotive_jobs(
         req_loc = " ".join(str(item.get("candidate_required_location") or "Worldwide").split())
         if not _remotive_location_matches(req_loc, target_location):
             continue
+        title = str(item.get("title") or "")
+        desc_html = str(item.get("description") or "")
+        tags = item.get("tags") or []
+        if not _matches_query_relevance(query, title, desc_html, tags):
+            continue
         rec = _build_verified_api_job(
             source="remotive",
             query=query,
-            title=str(item.get("title") or ""),
+            title=title,
             company=str(item.get("company_name") or ""),
             location_label=f"Remote ({req_loc})",
             posted=str(item.get("publication_date") or "Recent"),
             url=str(item.get("url") or ""),
-            desc_html=str(item.get("description") or ""),
-            fallback_tags=item.get("tags") or [],
+            desc_html=desc_html,
+            fallback_tags=tags,
             is_entry=is_entry,
             seen=local_seen,
         )
@@ -588,6 +593,24 @@ def parse_himalayas_jobs(
     return results
 
 
+_QUERY_STOPWORDS = frozenset({"engineer", "developer", "analyst", "specialist", "associate", "senior", "junior", "trainee", "remote", "lead", "manager", "data"})
+
+
+def _matches_query_relevance(query: str, title: str, desc_html: str, tags: list | None = None) -> bool:
+    """Require at least one meaningful query token in title, tags, or opening description."""
+    q_tokens = [t for t in re.findall(r"[a-z0-9]+", query.lower()) if len(t) >= 2]
+    if not q_tokens:
+        return True
+    core_tokens = [t for t in q_tokens if t not in _QUERY_STOPWORDS] or q_tokens
+    title_l = title.lower()
+    tags_l = " ".join(str(t).lower() for t in (tags or []))
+    desc_l = re.sub(r"<[^>]+>", " ", desc_html[:1500]).lower()
+    haystack = f"{title_l} {tags_l} {desc_l}"
+    if any(re.search(rf"(?<![a-z0-9]){re.escape(tok)}(?![a-z0-9])", haystack) for tok in core_tokens):
+        return True
+    return all(re.search(rf"(?<![a-z0-9]){re.escape(tok)}(?![a-z0-9])", haystack) for tok in q_tokens)
+
+
 def parse_remoteok_jobs(
     raw_json: str,
     query: str,
@@ -596,7 +619,7 @@ def parse_remoteok_jobs(
     max_per_query: int = 8,
     seen: set[tuple[str, str]] | None = None,
 ) -> list[dict]:
-    """Parse Remote OK public JSON feed."""
+    """Parse Remote OK public JSON feed with client-side query relevance filtering."""
     if not raw_json or not raw_json.strip():
         return []
     payload = json.loads(raw_json)
@@ -610,16 +633,21 @@ def parse_remoteok_jobs(
         req_loc = " ".join(str(item.get("location") or "Worldwide").split())
         if not _remotive_location_matches(req_loc, target_location):
             continue
+        title = str(item.get("position") or "")
+        desc_html = str(item.get("description") or "")
+        tags = item.get("tags") or []
+        if not _matches_query_relevance(query, title, desc_html, tags):
+            continue
         rec = _build_verified_api_job(
             source="remoteok",
             query=query,
-            title=str(item.get("position") or ""),
+            title=title,
             company=str(item.get("company") or ""),
             location_label=f"Remote ({req_loc})",
             posted=str(item.get("date") or "Recent"),
             url=str(item.get("apply_url") or item.get("url") or ""),
-            desc_html=str(item.get("description") or ""),
-            fallback_tags=item.get("tags") or [],
+            desc_html=desc_html,
+            fallback_tags=tags,
             is_entry=is_entry,
             seen=local_seen,
         )
@@ -636,7 +664,7 @@ def parse_arbeitnow_jobs(
     max_per_query: int = 8,
     seen: set[tuple[str, str]] | None = None,
 ) -> list[dict]:
-    """Parse Arbeitnow open startup/ATS JSON job board API."""
+    """Parse Arbeitnow open startup/ATS JSON job board API with query relevance filtering."""
     if not raw_json or not raw_json.strip():
         return []
     payload = json.loads(raw_json)
@@ -650,16 +678,21 @@ def parse_arbeitnow_jobs(
         req_loc = "Worldwide" if item.get("remote") else str(item.get("location") or "")
         if not _remotive_location_matches(req_loc, target_location):
             continue
+        title = str(item.get("title") or "")
+        desc_html = str(item.get("description") or "")
+        tags = item.get("tags") or []
+        if not _matches_query_relevance(query, title, desc_html, tags):
+            continue
         rec = _build_verified_api_job(
             source="arbeitnow",
             query=query,
-            title=str(item.get("title") or ""),
+            title=title,
             company=str(item.get("company_name") or ""),
             location_label=("Remote / " if item.get("remote") else "") + str(item.get("location") or "Remote"),
             posted=str(item.get("created_at") or "Recent"),
             url=str(item.get("url") or ""),
-            desc_html=str(item.get("description") or ""),
-            fallback_tags=item.get("tags") or [],
+            desc_html=desc_html,
+            fallback_tags=tags,
             is_entry=is_entry,
             seen=local_seen,
         )
@@ -810,6 +843,7 @@ async def scrape_and_verify(
 
     stealth_session = None
     stealth_unavailable = False
+    feed_cache: dict[str, tuple[int, str]] = {}
 
     async def _ensure_stealth():
         nonlocal stealth_session, stealth_unavailable
@@ -903,13 +937,12 @@ async def scrape_and_verify(
                         parse_himalayas_jobs,
                     ))
                 if "remoteok" in active_startup_set:
-                    tag = re.sub(r"[^a-z0-9]+", "-", q.lower()).strip("-")
                     startup_targets.append((
                         "remoteok",
-                        f"https://remoteok.com/api?{urlencode({'tag': tag})}",
+                        "https://remoteok.com/api",
                         parse_remoteok_jobs,
                     ))
-                if "arbeitnow" in active_startup_set and idx == 0:
+                if "arbeitnow" in active_startup_set:
                     startup_targets.append((
                         "arbeitnow",
                         "https://www.arbeitnow.com/api/job-board-api?page=1",
@@ -917,11 +950,16 @@ async def scrape_and_verify(
                     ))
 
                 for src_name, src_url, parser_fn in startup_targets:
-                    r_code, r_body, _ = await _fetch_http_with_retries(
-                        http_session,
-                        src_url,
-                        max_retries=max_retries,
-                    )
+                    if src_url in feed_cache:
+                        r_code, r_body = feed_cache[src_url]
+                    else:
+                        r_code, r_body, _ = await _fetch_http_with_retries(
+                            http_session,
+                            src_url,
+                            max_retries=max_retries,
+                        )
+                        if src_name in ("remoteok", "arbeitnow"):
+                            feed_cache[src_url] = (r_code, r_body)
                     if r_code == 200 and r_body:
                         try:
                             src_jobs = parser_fn(r_body, q, location, is_entry, max_per_query, seen)
