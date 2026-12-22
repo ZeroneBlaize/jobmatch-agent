@@ -1,3 +1,5 @@
+![jobmatch-agent banner](docs/social-preview.png)
+
 # JobMatch Engine (Claude Code & Antigravity Edition)
 
 **Load your resume (`PDF` or `DOCX`) -> Confirm real parsed values via Grill-Me (or `--skip-grill`) -> Scrape LinkedIn & Startup Boards with Scrapling -> Verify actual JDs & experience eligibility -> Generate ranked matches, Skills & Resume Upgrade Suggestions, CSV tracker, and a live HTML dashboard.**
