@@ -15,6 +15,7 @@ os.environ.setdefault("SCRAPLING_INTERNAL_REQUESTS", "0")
 import argparse
 import asyncio
 import contextlib
+import importlib
 import importlib.util
 import json
 import sys
@@ -67,7 +68,9 @@ def run_doctor(check_skill_updates: bool = False) -> dict:
         ok = importlib.util.find_spec(mod) is not None
         if ok and mod == "scrapling.fetchers":
             try:
-                from scrapling.fetchers import FetcherSession  # noqa: F401
+                fetchers_mod = importlib.import_module("scrapling.fetchers")
+                if not hasattr(fetchers_mod, "FetcherSession"):
+                    raise ImportError("scrapling.fetchers.FetcherSession unavailable")
             except Exception as exc:
                 ok = False
                 checks[mod] = {"ok": False, "description": desc, "error": str(exc)}

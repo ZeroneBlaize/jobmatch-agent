@@ -19,6 +19,7 @@ import argparse
 import asyncio
 import ipaddress
 import json
+import logging
 import random
 import re
 import time
@@ -26,6 +27,8 @@ from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlencode, urlparse, urlunparse
+
+logger = logging.getLogger(__name__)
 
 RETRYABLE_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 CHALLENGE_STATUSES = frozenset({403, 429, 999})
@@ -60,8 +63,8 @@ def compute_retry_delay_ms(
             try:
                 target_ts = parsedate_to_datetime(retry_after).timestamp()
                 return max(0, min(int((target_ts - time.time()) * 1000), max_delay_ms))
-            except Exception:
-                pass
+            except (TypeError, ValueError, OverflowError, OSError) as exc:
+                logger.debug("Unparseable Retry-After HTTP-date %r: %s", retry_after, exc)
     cap = min(base_delay_ms * (2 ** attempt), max_delay_ms)
     return random.randint(max(500, cap // 2), max(500, cap))
 
@@ -134,8 +137,8 @@ def parse_job_html(raw_html: str) -> tuple[str, str]:
         )
         if body_text or jd_text:
             return body_text, jd_text
-    except Exception:
-        pass
+    except (ImportError, ValueError, TypeError, AttributeError, RuntimeError) as exc:
+        logger.debug("Scrapling Selector failed; falling back to stdlib HTMLParser: %s", exc)
 
     parser = _JobPageParser()
     parser.feed(raw_html)
@@ -423,15 +426,25 @@ async def _goto_playwright_with_retries(
         break
 
     if code == 200:
+        wait_errors: tuple[type[BaseException], ...] = (TimeoutError, RuntimeError)
+        try:
+            from playwright.async_api import (
+                Error as PlaywrightError,
+                TimeoutError as PlaywrightTimeoutError,
+            )
+
+            wait_errors = (PlaywrightTimeoutError, PlaywrightError, TimeoutError, RuntimeError)
+        except ImportError:
+            logger.debug("Playwright error types unavailable; using stdlib timeout fallback")
         if wait_selector:
             try:
                 await page.wait_for_selector(wait_selector, timeout=wait_selector_ms)
-            except Exception:
-                pass
+            except wait_errors as exc:
+                logger.debug("Selector %s not ready before timeout: %s", wait_selector, exc)
         try:
             await page.wait_for_load_state("networkidle", timeout=3500)
-        except Exception:
-            pass
+        except wait_errors as exc:
+            logger.debug("Network idle wait timed out: %s", exc)
     return code, await page.content()
 
 
@@ -1018,8 +1031,8 @@ async def scrape_and_verify(
         if stealth_session is not None:
             try:
                 await stealth_session.__aexit__(None, None, None)
-            except Exception:
-                pass
+            except (OSError, RuntimeError, TimeoutError, AttributeError) as exc:
+                logger.debug("Stealth session cleanup warning: %s", exc)
 
     return verified_results
 

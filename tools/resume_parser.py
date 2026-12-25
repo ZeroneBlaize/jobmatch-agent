@@ -14,7 +14,7 @@ from pathlib import Path
 
 try:
     import defusedxml.ElementTree as ET
-except ImportError:  # pragma: no cover - stdlib fallback when defusedxml is absent
+except ImportError:  # stdlib fallback when defusedxml is absent
     import xml.etree.ElementTree as ET
 
 MAX_DOCX_XML_BYTES = 10 * 1024 * 1024  # 10 MB guard against zip bombs
