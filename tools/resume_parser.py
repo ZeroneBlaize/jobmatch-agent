@@ -8,9 +8,16 @@ size-bounded defusedxml zipfile fallback). Redacts PII before persisting JSON.
 import argparse
 import json
 import re
+import sys
 import unicodedata
 import zipfile
 from pathlib import Path
+
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+from academic_work_profiler import build_background_profile
 
 try:
     import defusedxml.ElementTree as ET
@@ -232,8 +239,13 @@ def extract_verification_facts(
     }
 
 
-def parse_resume(path: Path, explicit_years: float | None = None, excluded_skills: list[str] | None = None) -> dict:
-    """Parse resume text into an anonymized skill & eligibility profile."""
+def parse_resume(
+    path: Path,
+    explicit_years: float | None = None,
+    excluded_skills: list[str] | None = None,
+    background_context: dict | None = None,
+) -> dict:
+    """Parse resume text into an anonymized skill, syllabus, work-context & eligibility profile."""
     raw_text, pages, extractor = extract_resume_text(path)
     tl = raw_text.lower()
     ats = run_ats_checks(raw_text, pages)
@@ -269,6 +281,11 @@ def parse_resume(path: Path, explicit_years: float | None = None, excluded_skill
         raw_text,
     )
     verification_facts = extract_verification_facts(raw_text, detected_domains, matched_tokens)
+    background_profile = build_background_profile(
+        raw_text,
+        excluded_skills=sorted(excluded_set),
+        external_context=background_context,
+    )
 
     return {
         "resume_file": path.name,
@@ -283,6 +300,7 @@ def parse_resume(path: Path, explicit_years: float | None = None, excluded_skill
         "suggested_queries": suggested_queries[:6],
         "ats_check": ats,
         "verification_facts": verification_facts,
+        "background_profile": background_profile,
     }
 
 

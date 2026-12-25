@@ -17,6 +17,7 @@ _TOOLS_DIR = Path(__file__).resolve().parent
 if str(_TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(_TOOLS_DIR))
 
+from academic_work_profiler import evaluate_background_fit
 from humanizer import audit_and_humanize, humanize_text
 
 SENIOR_TITLE_RE = re.compile(
@@ -241,13 +242,23 @@ def score_and_evaluate(profile: dict, jobs: list[dict]) -> list[dict]:
             can_apply = "VERIFY_JD"
             apply_reason = j.get("exp_note") or "General description used - verify years on link"
 
-        # 2. Skill Overlap ("Why You Are Good") & Honest Gaps
+        # 2. Skill Overlap ("Why You Are Good"), Background/Syllabus Fit & Honest Gaps
         matched_skills = [s for s in cand_skills if has_token(combo_l, s)]
         if not matched_skills:
             matched_skills = [
                 d for d in cand_domains
                 if any(has_token(combo_l, tok) for tok in d.split() if len(tok) > 3)
             ]
+
+        fit_info = evaluate_background_fit(profile, j, matched_skills, can_apply)
+        matched_syllabus = fit_info.get("matched_syllabus", [])
+        matched_work = fit_info.get("matched_work_context", [])
+        fit_verdict = fit_info.get("fit_verdict", "PARTIAL_FIT")
+        fit_reason = fit_info.get("fit_reason", "")
+
+        if fit_verdict == "NOT_A_FIT" and not hit_dealbreakers:
+            can_apply = "NOT_A_FIT"
+            apply_reason = fit_reason
 
         hit_excluded = [e for e in excluded if has_token(combo_l, e)]
         missing_in_jd = [
@@ -256,11 +267,14 @@ def score_and_evaluate(profile: dict, jobs: list[dict]) -> list[dict]:
         ]
 
         # 3. Weighted Fit Score (0-100)
-        skill_score = min(98, 52 + len(matched_skills) * 10)
+        bg_bonus = min(14, (len(matched_syllabus) + len(matched_work)) * 4)
+        skill_score = min(98, 52 + len(matched_skills) * 10 + bg_bonus)
         if hit_excluded:
             skill_score = max(25, skill_score - 30)
 
-        if can_apply == "STRETCH":
+        if can_apply == "NOT_A_FIT":
+            exp_score = 20
+        elif can_apply == "STRETCH":
             exp_score = 32
         elif can_apply == "ELIGIBLE":
             exp_score = 90 if "confirmed" in str(apply_reason).lower() else 80
@@ -272,12 +286,16 @@ def score_and_evaluate(profile: dict, jobs: list[dict]) -> list[dict]:
         loc_score = 85
 
         overall = round(0.40 * skill_score + 0.30 * exp_score + 0.20 * domain_score + 0.10 * loc_score)
-        if hit_dealbreakers:
+        if hit_dealbreakers or can_apply == "NOT_A_FIT":
             overall = min(overall, 35)
 
         why_good = []
         if matched_skills:
             why_good.append(f"Matched skills/tools: {', '.join(matched_skills[:8])}")
+        if matched_syllabus:
+            why_good.append(f"Batch-syllabus fit: {', '.join(matched_syllabus[:5])}")
+        if matched_work:
+            why_good.append(f"Work/project context fit: {', '.join(matched_work[:5])}")
         if j.get("query"):
             why_good.append(f"Aligns directly with target role '{j['query']}' inferred from your resume")
         if can_apply == "ELIGIBLE":
@@ -288,6 +306,8 @@ def score_and_evaluate(profile: dict, jobs: list[dict]) -> list[dict]:
         gaps = []
         if hit_dealbreakers:
             gaps.append(f"Flagged by your Grill-Me dealbreaker: {', '.join(hit_dealbreakers)}")
+        if can_apply == "NOT_A_FIT":
+            gaps.append(f"Background fit check: {fit_reason}")
         if can_apply == "STRETCH" and not hit_dealbreakers:
             gaps.append(f"Experience mismatch: {apply_reason}")
         if hit_excluded:
@@ -304,15 +324,19 @@ def score_and_evaluate(profile: dict, jobs: list[dict]) -> list[dict]:
             "url": safe_http_url(j.get("url", "")),
             "score": overall,
             "can_apply": can_apply,
+            "fit_verdict": fit_verdict,
+            "fit_reason": fit_reason,
             "apply_reason": apply_reason,
             "matched_skills": matched_skills,
+            "matched_syllabus": matched_syllabus,
+            "matched_work_context": matched_work,
             "missing_skills": missing_in_jd[:8],
             "why_good": why_good,
             "gaps": gaps,
         })
 
-    order = {"ELIGIBLE": 0, "VERIFY_JD": 1, "STRETCH": 2}
-    evaluated.sort(key=lambda x: (order.get(x["can_apply"], 3), -x["score"]))
+    order = {"ELIGIBLE": 0, "VERIFY_JD": 1, "STRETCH": 2, "NOT_A_FIT": 3}
+    evaluated.sort(key=lambda x: (order.get(x["can_apply"], 4), -x["score"]))
     return evaluated
 
 
@@ -329,6 +353,8 @@ def render_outputs(profile: dict, ranked: list[dict], out_dir: Path) -> dict:
     eligible_cnt = sum(1 for r in sanitized_ranked if r["can_apply"] == "ELIGIBLE")
     verify_cnt = sum(1 for r in sanitized_ranked if r["can_apply"] == "VERIFY_JD")
     stretch_cnt = sum(1 for r in sanitized_ranked if r["can_apply"] == "STRETCH")
+    not_fit_cnt = sum(1 for r in sanitized_ranked if r["can_apply"] == "NOT_A_FIT")
+    bg_prof = profile.get("background_profile") or {}
 
     resume_name = Path(profile["resume_file"]).name
     domains_str = ", ".join(profile.get("detected_domains", {}).keys())
@@ -337,16 +363,19 @@ def render_outputs(profile: dict, ranked: list[dict], out_dir: Path) -> dict:
     csv_path = out_dir / "applications.csv"
     with csv_path.open("w", newline="", encoding="utf-8") as fh:
         writer = csv.writer(fh)
-        writer.writerow(["Score", "Can Apply", "Source", "Role", "Company", "Location", "Matched Skills", "Gaps", "Apply URL", "Status"])
+        writer.writerow(["Score", "Can Apply", "Fit Verdict", "Source", "Role", "Company", "Location", "Matched Skills", "Syllabus & Work Fit", "Gaps", "Apply URL", "Status"])
         for r in sanitized_ranked:
+            bg_hits = list(r.get("matched_syllabus", [])[:4]) + list(r.get("matched_work_context", [])[:4])
             writer.writerow([
                 r["score"],
                 csv_cell(r["can_apply"]),
+                csv_cell(r.get("fit_verdict", "")),
                 csv_cell(r.get("source", "linkedin")),
                 csv_cell(r["title"]),
                 csv_cell(r["company"]),
                 csv_cell(r["location"]),
                 csv_cell(", ".join(r.get("matched_skills", [])[:6])),
+                csv_cell(", ".join(dict.fromkeys(bg_hits))[:140]),
                 csv_cell("; ".join(r.get("gaps", [])[:2])),
                 csv_cell(r["url"]),
                 "Saved",
@@ -393,17 +422,17 @@ def render_outputs(profile: dict, ranked: list[dict], out_dir: Path) -> dict:
         "",
         f"- **Resume:** `{md_cell(resume_name)}` ({profile['experience_years']} yrs inferred)",
         f"- **Detected Domains:** {md_cell(domains_str)}",
-        f"- **Results:** {len(sanitized_ranked)} live roles (`{eligible_cnt}` Eligible | `{verify_cnt}` Verify JD / General Fallback | `{stretch_cnt}` Senior Stretch)",
+        f"- **Results:** {len(sanitized_ranked)} live roles (`{eligible_cnt}` Eligible | `{verify_cnt}` Verify JD | `{stretch_cnt}` Senior Stretch | `{not_fit_cnt}` Not a Fit)",
         "",
-        "| Score | Can Apply? | Role | Company | Location | Why You Are Good | Link |",
-        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+        "| Score | Can Apply? | Fit Verdict | Role | Company | Location | Why You Are Good | Link |",
+        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
     ]
     for r in sanitized_ranked:
-        why_str = "; ".join(r["why_good"][:2])
+        why_str = "; ".join(r["why_good"][:3])
         link_url = r["url"]
         link_md = f"[Apply]({link_url})" if link_url != "#" else "Unavailable"
         md_lines.append(
-            f"| **{r['score']}** | `{md_cell(r['can_apply'])}` | {md_cell(r['title'])} | "
+            f"| **{r['score']}** | `{md_cell(r['can_apply'])}` | `{md_cell(r.get('fit_verdict', ''))}` | {md_cell(r['title'])} | "
             f"{md_cell(r['company'])} | {md_cell(r['location'])} | {md_cell(why_str)} | {link_md} |"
         )
     md_lines.extend(["", "## Skills & Resume Suggestions", ""])
@@ -455,6 +484,25 @@ def render_outputs(profile: dict, ranked: list[dict], out_dir: Path) -> dict:
     esc_resume = html.escape(resume_name, quote=True)
     esc_exp = html.escape(str(profile.get("experience_years", "")), quote=True)
     esc_skills = html.escape(", ".join(profile.get("skills_flat", [])[:10]), quote=True)
+
+    edu_items_html = "".join(
+        f"<li><b>{html.escape(str(e.get('degree', '')), quote=True)} in {html.escape(str(e.get('branch', '')), quote=True)}</b> "
+        f"({html.escape(str(e.get('batch', '')), quote=True)}) &mdash; {html.escape(str(e.get('institution', '')), quote=True)} "
+        f"<br><small style='color:var(--muted)'>Syllabus era: {html.escape(str(e.get('syllabus_era', '')), quote=True)} | "
+        f"Core: {html.escape(', '.join(e.get('core_subjects', [])[:5]), quote=True)}</small></li>"
+        for e in bg_prof.get("education", [])
+    ) or "<li>No degree/batch entries parsed from resume text.</li>"
+
+    work_items_html = "".join(
+        f"<li><b>{html.escape(str(w.get('organization', '')), quote=True)}</b> "
+        f"({html.escape(str(w.get('tenure', '')), quote=True)}) &mdash; "
+        f"{html.escape(str(w.get('sector_notes') or w.get('role_context') or ''), quote=True)}</li>"
+        for w in bg_prof.get("employers", [])
+    ) + "".join(
+        f"<li><b>Work/Project Domain:</b> {html.escape(str(c.get('label', '')), quote=True)} "
+        f"<small style='color:var(--muted)'>({html.escape(', '.join(c.get('evidence_hits', [])[:5]), quote=True)})</small></li>"
+        for c in bg_prof.get("work_contexts", [])
+    ) or "<li>No employer or domain work-context cues parsed.</li>"
 
     html_doc = f"""<!DOCTYPE html>
 <html lang="en">
@@ -517,9 +565,24 @@ def render_outputs(profile: dict, ranked: list[dict], out_dir: Path) -> dict:
 
   <div class="kpis">
     <div class="kpi"><div class="v">{len(sanitized_ranked)}</div><div class="l">Live Jobs Checked</div></div>
-    <div class="kpi"><div class="v">{eligible_cnt}</div><div class="l">Can Apply (JD Verified Eligible)</div></div>
+    <div class="kpi"><div class="v">{eligible_cnt}</div><div class="l">Can Apply (Fit + Eligible)</div></div>
     <div class="kpi"><div class="v">{verify_cnt}</div><div class="l">General Fallback (Verify JD)</div></div>
-    <div class="kpi"><div class="v">{stretch_cnt}</div><div class="l">Experience Stretch (Flagged)</div></div>
+    <div class="kpi"><div class="v">{stretch_cnt}</div><div class="l">Experience Stretch</div></div>
+    <div class="kpi"><div class="v">{not_fit_cnt}</div><div class="l">Not a Fit (Filtered)</div></div>
+  </div>
+
+  <div class="card">
+    <h2 style="margin:0 0 8px;font-size:1.1rem;">Academic Background, Batch Syllabus &amp; Work-Context Profile</h2>
+    <div class="sug-grid">
+      <div>
+        <b style="font-size:0.9rem;">College, Branch &amp; Batch-Era Curriculum</b>
+        <ul>{edu_items_html}</ul>
+      </div>
+      <div>
+        <b style="font-size:0.9rem;">Employer Domain &amp; Hands-On Work Context</b>
+        <ul>{work_items_html}</ul>
+      </div>
+    </div>
   </div>
 
   <div class="card">
@@ -544,9 +607,9 @@ def render_outputs(profile: dict, ranked: list[dict], out_dir: Path) -> dict:
     <div class="filters">
       <input type="search" id="q" placeholder="Filter by title, company, skill, or reason..." oninput="render()">
       <select id="gate" onchange="render()">
-        <option value="can_or_verify">Hide Senior Stretch (Eligible + Verify JD)</option>
-        <option value="ELIGIBLE">Can Apply Only (JD Verified)</option>
-        <option value="ALL">Show All (Including Stretch)</option>
+        <option value="can_or_verify">Hide Stretch &amp; Not-a-Fit (Eligible + Verify JD)</option>
+        <option value="ELIGIBLE">Can Apply Only (JD Verified &amp; Fit)</option>
+        <option value="ALL">Show All (Including Stretch &amp; Not-a-Fit)</option>
       </select>
     </div>
     <table>
@@ -588,7 +651,7 @@ function render() {{
   const g = document.getElementById('gate').value;
   const track = loadTrack();
   const rows = JOBS.filter(j => {{
-    if (g === 'can_or_verify' && j.can_apply === 'STRETCH') return false;
+    if (g === 'can_or_verify' && (j.can_apply === 'STRETCH' || j.can_apply === 'NOT_A_FIT')) return false;
     if (g === 'ELIGIBLE' && j.can_apply !== 'ELIGIBLE') return false;
     if (q && !jobSearchHaystack(j).includes(q)) return false;
     return true;
@@ -602,9 +665,10 @@ function render() {{
     const jdTag = j.jd_verified ? '<span class="b b-good">JD Verified</span>' : '<span class="b b-warn">General Fallback</span>';
     const href = safeUrl(j.url);
     const curState = track[href] || 'Saved';
+    const fitTag = j.fit_verdict ? `<br><span class="b ${{j.fit_verdict === 'STRONG_FIT' ? 'b-good' : (j.fit_verdict === 'CURRICULUM_FIT' ? 'b-warn' : 'b-bad')}}">${{esc(j.fit_verdict)}}</span>` : '';
     return `<tr>
       <td><b>${{Number(j.score) || 0}}</b></td>
-      <td><span class="b ${{badge}}">${{esc(j.can_apply)}}</span><br><small style="color:var(--muted)">${{esc(j.apply_reason)}}</small></td>
+      <td><span class="b ${{badge}}">${{esc(j.can_apply)}}</span>${{fitTag}}<br><small style="color:var(--muted)">${{esc(j.apply_reason)}}</small></td>
       <td><b>${{esc(j.title)}}</b><br>${{esc(j.company)}}<br><small style="color:var(--muted)">${{esc(j.location)}} · ${{esc(j.posted)}}</small></td>
       <td>${{jdTag}}</td>
       <td><small><b>Why Good:</b> ${{esc((j.why_good||[]).join(' | '))}}<br><b>Gaps:</b> ${{esc((j.gaps||[]).join(' | '))}}</small></td>

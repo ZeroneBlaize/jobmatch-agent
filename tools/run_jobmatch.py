@@ -269,6 +269,7 @@ def main() -> int:
     ap.add_argument("--grill", action="store_true", help="Force interactive Grill-Me resume & criteria check before scraping")
     ap.add_argument("--skip-grill", action="store_true", help="Skip Grill-Me confirmation step and run directly")
     ap.add_argument("--grill-answers", default="", help="JSON string or file with pre-confirmed Grill-Me answers")
+    ap.add_argument("--background-context", default="", help="Optional JSON string or file with researched college syllabus and employer domain details")
     ap.add_argument("--include-remote", action="store_true", help="Also include worldwide remote openings")
     ap.add_argument("--insecure", action="store_true", help="Disable TLS cert check (corporate proxies only)")
     ap.add_argument("--out-dir", type=Path, default=Path("output"), help="Output directory")
@@ -328,8 +329,19 @@ def main() -> int:
     try:
         _append_trace(trace_path, "run_start", {"resume": args.resume.name, "location": args.location})
 
+        parsed_bg_context = None
+        if args.background_context:
+            bg_cand = Path(args.background_context)
+            raw_bg = bg_cand.read_text(encoding="utf-8") if bg_cand.exists() else args.background_context
+            parsed_bg_context = json.loads(raw_bg)
+
         excl = [x.strip() for x in args.exclude.split(",") if x.strip()]
-        profile = parse_resume(args.resume, explicit_years=args.exp_years, excluded_skills=excl)
+        profile = parse_resume(
+            args.resume,
+            explicit_years=args.exp_years,
+            excluded_skills=excl,
+            background_context=parsed_bg_context,
+        )
         initial_queries = [q.strip() for q in args.queries.split(",") if q.strip()] if args.queries else profile["suggested_queries"]
         if not initial_queries:
             return _emit_error("No target search queries inferred or supplied. Pass --queries.", args.json)
@@ -414,15 +426,19 @@ def main() -> int:
             "eligible": sum(1 for r in ranked if r.get("can_apply") == "ELIGIBLE"),
             "verify_jd": sum(1 for r in ranked if r.get("can_apply") == "VERIFY_JD"),
             "stretch": sum(1 for r in ranked if r.get("can_apply") == "STRETCH"),
+            "not_a_fit": sum(1 for r in ranked if r.get("can_apply") == "NOT_A_FIT"),
+            "strong_fit": sum(1 for r in ranked if r.get("fit_verdict") == "STRONG_FIT"),
+            "curriculum_fit": sum(1 for r in ranked if r.get("fit_verdict") == "CURRICULUM_FIT"),
         }
         manifest = {
-            "schema_version": "1.2",
+            "schema_version": "1.3",
             "status": "ok",
             "engine": engine_used,
             "sources": args.sources,
             "location": active_location,
             "queries": active_queries,
             "experience_years": profile["experience_years"],
+            "background_profile": profile.get("background_profile", {}),
             "grill_summary": grill_summary,
             "counts": counts,
             "skill_upgrades": skill_upgrades,

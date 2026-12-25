@@ -9,6 +9,7 @@ import pytest
 TOOLS_DIR = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS_DIR))
 
+from academic_work_profiler import build_background_profile, evaluate_background_fit
 from grill_me import apply_grill_answers, build_grill_plan, run_grill_me
 from humanizer import audit_and_humanize, humanize_text
 from job_scraper import (
@@ -763,6 +764,95 @@ def test_skills_manager_backup_and_update_prompt(tmp_path: Path):
     # Explicit backup helper respects existing files unless force=True
     assert install_offline_backups(tmp_path, skill_names=["humanizer"], force=False) == []
     assert inspect_skills_state(tmp_path, check_remote=False)["backup_ready"] is True
+
+
+def test_academic_batch_syllabus_work_context_and_fit_gate(tmp_path: Path):
+    cv_2025 = tmp_path / "cand_2025.docx"
+    _make_minimal_docx(
+        cv_2025,
+        "M.Tech in Climate Science and Technology 2025-2027\n"
+        "Indian Institute of Technology (IIT) Bhubaneswar\n"
+        "B.Tech in Civil Engineering 2021-2025\n"
+        "Autonomous College of Engineering\n"
+        "Skills: Python, Fortran, QGIS, SQL, AutoCAD\n"
+        "Apex Infrastructure Pvt. Ltd. Jan 2025 - Apr 2025\n"
+        "Project Engineering Intern: Audited BOQs, rate analyses, and on-site QA/QC for highway roads and culverts.\n",
+    )
+    prof_2025 = parse_resume(cv_2025)
+    bg_2025 = prof_2025["background_profile"]
+
+    assert len(bg_2025["education"]) == 2
+    assert any("2025+" in e["syllabus_era"] for e in bg_2025["education"])
+    assert any("2020-2025" in e["syllabus_era"] for e in bg_2025["education"])
+    assert "Weather Analysis and Forecasting Lab" in bg_2025["core_subjects"]
+    assert "Hydrology and Water Resources Engineering" in bg_2025["core_subjects"]
+    assert any("Apex Infrastructure" in emp["organization"] for emp in bg_2025["employers"])
+    assert "Water Resources Engineer" in bg_2025["background_suggested_queries"]
+
+    # Earlier batch (2016-2018) resolves to the pre-2025 syllabus era
+    bg_older = build_background_profile(
+        "M.Tech in Climate Science & Technology 2016-2018\nState University\n"
+        "B.Tech in Civil Engineering 2012-2016\nRegional College of Engineering\n"
+    )
+    assert any("Pre-2025" in e["syllabus_era"] for e in bg_older["education"])
+    assert any("Pre-2020" in e["syllabus_era"] for e in bg_older["education"])
+
+    # Fit gate catches CS-only degree restriction & unrelated copywriter role as NOT_A_FIT,
+    # while surfacing syllabus + work-context fit for Water Resources / Highway roles
+    jobs = [
+        {
+            "query": "Water Resources Engineer",
+            "title": "Junior Water Resources & Drainage Modeller",
+            "company": "HydroWorks",
+            "location": "Bengaluru",
+            "url": "https://example.com/hydro",
+            "jd_verified": True,
+            "jd_min_years": 0,
+            "jd_text": "0-1 year role in hydrology, hydraulics, stormwater drainage, and QGIS with Python.",
+        },
+        {
+            "query": "Data Analyst",
+            "title": "Freelance Copywriter",
+            "company": "MarketingCo",
+            "location": "Remote",
+            "url": "https://example.com/copy",
+            "jd_verified": True,
+            "jd_min_years": 0,
+            "jd_text": "Write marketing blog copy and track deliverables in Excel.",
+        },
+        {
+            "query": "Software Engineer",
+            "title": "Backend Engineer (Computer Science or AI Only)",
+            "company": "StrictCS",
+            "location": "Hyderabad",
+            "url": "https://example.com/cs",
+            "jd_verified": True,
+            "jd_min_years": 0,
+            "jd_text": "Strictly Computer Science or AI Only graduates with Python and SQL.",
+        },
+    ]
+    ranked = score_and_evaluate(prof_2025, jobs)
+    by_title = {r["title"]: r for r in ranked}
+    assert by_title["Junior Water Resources & Drainage Modeller"]["can_apply"] == "ELIGIBLE"
+    assert by_title["Junior Water Resources & Drainage Modeller"]["fit_verdict"] == "STRONG_FIT"
+    assert "hydrology" in by_title["Junior Water Resources & Drainage Modeller"]["matched_syllabus"]
+    assert by_title["Freelance Copywriter"]["can_apply"] == "NOT_A_FIT"
+    assert by_title["Freelance Copywriter"]["score"] <= 35
+    assert by_title["Backend Engineer (Computer Science or AI Only)"]["can_apply"] == "NOT_A_FIT"
+    assert by_title["Backend Engineer (Computer Science or AI Only)"]["score"] <= 35
+
+    # Grill-Me plan surfaces the new background_and_electives confirmation step
+    plan = build_grill_plan(prof_2025, "India", ["Flood Modeller"])
+    assert any(q["id"] == "background_and_electives" for q in plan["questions"])
+    updated, _, _, summary = apply_grill_answers(
+        prof_2025,
+        "India",
+        ["Flood Modeller"],
+        {"confirmed_electives": ["Mesoscale Atmospheric Modeling (WRF)"]},
+    )
+    assert "Mesoscale Atmospheric Modeling (WRF)" in updated["background_profile"]["confirmed_electives"]
+    assert summary["status"] == "confirmed"
+
 
 
 

@@ -11,6 +11,12 @@ import json
 import sys
 from pathlib import Path
 
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+from academic_work_profiler import merge_external_background_context
+
 
 def build_grill_plan(
     profile: dict,
@@ -91,6 +97,20 @@ def build_grill_plan(
             "prompt": "Comma-separated keywords/titles to avoid (for example: sales,support,unpaid):",
             "default": profile.get("dealbreakers", []),
         },
+        {
+            "id": "background_and_electives",
+            "topic": "Verify college/batch syllabus electives and work-domain context",
+            "observed": {
+                "education": (profile.get("background_profile") or {}).get("education", []),
+                "elective_candidates": (profile.get("background_profile") or {}).get("elective_candidates", []),
+                "employers": (profile.get("background_profile") or {}).get("employers", []),
+                "background_suggested_queries": (profile.get("background_profile") or {}).get("background_suggested_queries", []),
+            },
+            "prompt": (
+                "Comma-separated syllabus electives you actually completed (Enter keeps core batch subjects only):"
+            ),
+            "default": (profile.get("background_profile") or {}).get("confirmed_electives", []),
+        },
     ]
 
     return {
@@ -165,6 +185,26 @@ def apply_grill_answers(
         updated["dealbreakers"] = list(dict.fromkeys(db_items))
         if db_items:
             notes.append(f"Dealbreakers={db_items}")
+
+    if "confirmed_electives" in answers and answers["confirmed_electives"] is not None:
+        raw_el = answers["confirmed_electives"]
+        if isinstance(raw_el, str):
+            el_items = [x.strip() for x in raw_el.split(",") if x.strip()]
+        else:
+            el_items = [str(x).strip() for x in raw_el if str(x).strip()]
+        if el_items:
+            updated["background_profile"] = merge_external_background_context(
+                updated.get("background_profile") or {},
+                {"confirmed_electives": el_items},
+            )
+            notes.append(f"Confirmed electives={el_items}")
+
+    if isinstance(answers.get("background_context"), dict):
+        updated["background_profile"] = merge_external_background_context(
+            updated.get("background_profile") or {},
+            answers["background_context"],
+        )
+        notes.append("Applied researched college/employer background context")
 
     summary = {
         "status": "confirmed",
